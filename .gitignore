@@ -1,0 +1,27 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+*.log
+node_modules/
+dist/
+build/
+.DS_Store
+*.sqlite3
+.pytest_cache/
+.ruff_cache/
+
+# orchestrator/report_builder.py's agent_trace_ref placeholder store (default
+# ./agent_traces, overridable via $SENTINELGATE_TRACE_DIR) -- a local debugging/audit
+# artifact cli.py/api/main.py write per scan, never something to commit.
+agent_traces/
+
+# Local-only Compose overrides (e.g. temporarily publishing a sandbox
+# target's port for manual debugging — see sandbox/README.md #6). Never
+# commit one of these: it would quietly reintroduce a host-exposed port
+# into the sandbox isolation boundary documented in sandbox/ISOLATION.md.
+docker-compose.override.yml
+docker-compose.override.yaml
+*.override.yml
+*.override.yaml

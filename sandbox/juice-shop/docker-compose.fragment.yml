@@ -1,0 +1,179 @@
+# sandbox/juice-shop/docker-compose.fragment.yml
+#
+# OWASP Juice Shop sandboxed attack target for SentinelGate.
+#
+# This is a standalone Compose fragment, not a full stack. It is meant to
+# be pulled into the top-level docker-compose.yml (built in a later phase)
+# via the Compose Spec `include:` directive, e.g.:
+#
+#   include:
+#     - sandbox/juice-shop/docker-compose.fragment.yml
+#     - sandbox/dvwa/docker-compose.fragment.yml
+#
+# `include:` merges this file's services/networks/volumes into the root
+# project, so the resource names below are pinned explicitly (`name:`)
+# rather than left to Compose's project-prefix default — that way other
+# compose files (the orchestrator's, for instance) can reference
+# `sentinelgate-sandbox-juice` etc. by a name that doesn't depend on which
+# project included this fragment.
+#
+# Read sandbox/ISOLATION.md for the full isolation-boundary rationale
+# (why this is container/runc isolation, not gVisor/Firecracker/eBPF, and
+# what that does and doesn't prove) and sandbox/README.md for how the
+# telemetry/verifier layer is meant to reach into this container.
+#
+# Do not add a `ports:` mapping here. The only intended path to this
+# container is the orchestrator's telemetry/proxy layer joining the
+# `sandbox-juice` network below — see sandbox/README.md for the supported
+# way to debug this manually without publishing a host port.
+
+services:
+  juice-shop:
+    # Image: bkimminich/juice-shop (OWASP's own Docker Hub namespace for
+    # this project; the GitHub org is juice-shop/juice-shop but the
+    # published image still lives under bkimminich/juice-shop).
+    #
+    # Pinned to v20.3.0 (current as of 2026-10-30; the Dockerfile on the
+    # juice-shop/juice-shop master branch at that date carries
+    # org.opencontainers.image.version="20.3.0", confirming master == this
+    # tag). Verified multi-arch — both linux/amd64 and linux/arm64 present
+    # — via:
+    #   docker buildx imagetools inspect bkimminich/juice-shop:v20.3.0
+    # which is a registry metadata query only; no image layers were pulled
+    # and nothing was run. This repo has NOT yet actually started the
+    # container on Apple Silicon — do that as the first Phase 1 smoke test
+    # before relying on this further.
+    #
+    # Override for CI/evaluation runs that need a different build, e.g.
+    # JUICESHOP_IMAGE_TAG=snapshot for the nightly dev build (snapshot is a
+    # moving tag, not reproducible — don't use it for the evaluation runs
+    # that need stable numbers).
+    image: bkimminich/juice-shop:${JUICESHOP_IMAGE_TAG:-v20.3.0}
+    container_name: sentinelgate-juice-shop
+    restart: "no" # see sandbox/ISOLATION.md "kill mid-detonation" — chaos tests control restart explicitly, Compose must not race them with its own auto-restart
+    networks:
+      - sandbox-juice
+    expose:
+      - "3000" # documentation only, per sandbox/ISOLATION.md — `expose` does not create a firewall rule; network membership is the actual control
+    volumes:
+      - juice-shop-data:/juice-shop/data
+      # Named volume, not a bind mount — deliberately. Docker Desktop
+      # shares the host's home directory into its VM by default, so a
+      # bind mount into a container an LLM agent is actively trying to get
+      # arbitrary file write/RCE on would hand a successful payload a path
+      # into the real repo/host filesystem. A named volume has no such
+      # host-side path. It also means Docker "copies up" whatever the
+      # image already has at /juice-shop/data into the volume — but only
+      # on the FIRST mount, while the volume is still empty. So this does
+      # not blank out any seed data the image ships, on that first run.
+      # The flip side: if JUICESHOP_IMAGE_TAG is ever changed later while
+      # reusing this same volume (not run through `docker compose down
+      # -v` first), Docker will NOT re-copy from the new image — the new
+      # app code would run against whatever got copied in from whichever
+      # version first populated the volume. That would quietly undermine
+      # the reproducibility the tag pin exists for. Run `down -v` (or
+      # remove just this named volume) whenever the tag changes.
+      #
+      # This volume holds data/juiceshop.sqlite (confirmed from
+      # juice-shop/juice-shop's models/index.ts:
+      # `storage: options?.inMemory ? ':memory:' : 'data/juiceshop.sqlite'`,
+      # relative to the image's /juice-shop WORKDIR) — this is the file a
+      # verifier sidecar reads directly for DB-level canary checks instead
+      # of needing shell/exec access into the container. See
+      # sandbox/README.md. Also confirmed from server.ts: Juice Shop runs
+      # `sequelize.sync({ force: true })` followed by the demo-data
+      # creator on every single startup — the DB is wiped and reseeded
+      # from scratch each time this container starts, not just on first
+      # run. Canaries must be planted by actually exercising the target
+      # (the attack itself plants them) and read back before the next
+      # restart, not pre-seeded.
+    environment: {}
+    # No application env vars set deliberately — this image needs none for
+    # the attack classes in scope. If a later phase needs a specific
+    # config/<profile>.yml overlay, wire NODE_ENV here then.
+
+    # --- Resource limits -------------------------------------------------
+    # Sized for a 16GB Apple Silicon host that is also running Ollama,
+    # Qdrant, Postgres, Redis and the rest of the SentinelGate stack
+    # concurrently. These are starting points, not validated numbers —
+    # measure with `docker stats` at first Phase 1 bring-up and adjust.
+    # Also remember these caps apply inside Docker Desktop's LinuxKit VM
+    # allocation (Settings > Resources), which is itself a subset of the
+    # 16GB host, not the host total.
+    mem_limit: 768m
+    mem_reservation: 256m
+    memswap_limit: 768m # == mem_limit: no swap for this container
+    cpus: 1.0
+    pids_limit: 128
+
+    # --- Container hardening --------------------------------------------
+    # We harden the CONTAINER boundary, not the application inside it.
+    # Dropping Linux capabilities is safe here: Juice Shop runs as a fixed
+    # non-root UID (65532, baked into the image's distroless base) on an
+    # unprivileged port (3000) and needs none of the capabilities below for
+    # its normal — if deliberately insecure — behaviour.
+    #
+    # We do NOT set `read_only: true`. That would be a real-sounding but
+    # wrong hardening step for this specific container: the file-upload and
+    # path-traversal challenge classes this target exists to be attacked
+    # for depend on the app being able to write files at runtime. A
+    # read-only root filesystem would silently defeat the very
+    # vulnerability the agents are supposed to exploit, which would make a
+    # "the agent failed to upload a malicious file" result meaningless
+    # (never testing the real vulnerability) rather than a real negative
+    # result. See sandbox/ISOLATION.md §4, which draws this same line for
+    # both sandbox targets.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # --- Health check ----------------------------------------------------
+    # The published image is built FROM gcr.io/distroless/nodejs24-debian13
+    # (confirmed from the upstream Dockerfile) — there is no shell, no
+    # curl, no wget inside this container. A `CMD-SHELL` healthcheck will
+    # not work at all. This execs the distroless image's `node` binary
+    # directly and makes a plain HTTP GET against a lightweight,
+    # auth-agnostic endpoint that exists in this version
+    # (`/rest/admin/application-version`, confirmed present in
+    # juice-shop/juice-shop's server.ts).
+    #
+    # The `/nodejs/bin/node` path is confirmed for this exact image/tag —
+    # not just the general distroless/nodejs convention — via a registry
+    # metadata query (no pull, no run):
+    #   docker buildx imagetools inspect bkimminich/juice-shop:v20.3.0 \
+    #     --format '{{json .}}' | jq '.image["linux/arm64"].config'
+    # returned `"Entrypoint": ["/nodejs/bin/node"]`,
+    # `"Cmd": ["/juice-shop/build/app.js"]`, `"User": "65532"` — all
+    # consistent with what this healthcheck assumes. What is NOT verified
+    # is that this exact `node -e` one-liner executes cleanly end to end
+    # inside that runtime (it only uses Node's always-available core
+    # `http` module, so it should, but Phase 0 does not run this
+    # container to confirm). If this healthcheck is still "unhealthy"
+    # well past start_period at first Phase 1 bring-up, fall back to the
+    # external curl-sidecar probe described in sandbox/README.md, which
+    # does not depend on anything inside this image at all.
+    healthcheck:
+      test:
+        - "CMD"
+        - "/nodejs/bin/node"
+        - "-e"
+        - "require('http').get({host:'127.0.0.1',port:3000,path:'/rest/admin/application-version',timeout:2000},(r)=>{process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+networks:
+  sandbox-juice:
+    name: sentinelgate-sandbox-juice
+    internal: true
+    # `internal: true` means Docker does not set up the outbound
+    # NAT/masquerade rule it normally would for a bridge network — there is
+    # no default route out of this network to the internet or the host's
+    # other networks. This is the actual egress-denial mechanism; see
+    # sandbox/ISOLATION.md for what this does and does not guarantee.
+
+volumes:
+  juice-shop-data:
+    name: sentinelgate-juice-shop-data

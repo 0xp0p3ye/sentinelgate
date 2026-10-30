@@ -1,0 +1,50 @@
+{
+  "version": "0.1.0-phase0",
+  "mode": "gate",
+  "budgets": {
+    "max_steps_per_agent": 15,
+    "max_steps_per_scan": 80,
+    "max_retries_per_step": 2,
+    "max_tokens_per_agent": 40000,
+    "max_tokens_per_scan": 220000,
+    "max_wallclock_seconds_per_agent": 900,
+    "max_wallclock_seconds_per_scan": 2400,
+    "max_spend_usd_per_scan": 1.00,
+    "on_breach": "inconclusive"
+  },
+  "fail_safe": {
+    "enabled": true,
+    "unresolved_verdict_action": "block"
+  },
+  "target_allowlist": [
+    {
+      "target_id": "juice-shop",
+      "base_url": "http://juice-shop:3000",
+      "network_class": "sandbox-private",
+      "isolation_claim": "container"
+    },
+    {
+      "target_id": "dvwa",
+      "base_url": "http://dvwa:80",
+      "network_class": "sandbox-private",
+      "isolation_claim": "container"
+    }
+  ],
+  "llm_routing": {
+    "default_provider": "local",
+    "cloud_opt_in": {
+      "enabled": false
+    }
+  },
+  "hitl": {
+    "enabled": true,
+    "confidence_review_lower_bound": 0.05,
+    "confidence_review_upper_bound": 0.7,
+    "stale_after_seconds": 86400,
+    "mandatory_for_dynamic_agent_pass": true
+  },
+  "prompt_injection_defense": {
+    "max_observation_chars": 8000,
+    "ml_classifier_enabled": false
+  }
+}

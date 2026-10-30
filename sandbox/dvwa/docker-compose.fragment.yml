@@ -1,0 +1,323 @@
+# sandbox/dvwa/docker-compose.fragment.yml
+#
+# DVWA (Damn Vulnerable Web Application) sandboxed attack target for
+# SentinelGate — the app container plus its required MariaDB backend.
+#
+# Standalone Compose fragment, meant to be pulled into the top-level
+# docker-compose.yml (built in a later phase) via the Compose Spec
+# `include:` directive, same pattern as
+# sandbox/juice-shop/docker-compose.fragment.yml:
+#
+#   include:
+#     - sandbox/juice-shop/docker-compose.fragment.yml
+#     - sandbox/dvwa/docker-compose.fragment.yml
+#
+# Read sandbox/ISOLATION.md first for the isolation-boundary rationale,
+# and sandbox/README.md for the telemetry design — in particular, READ THE
+# DVWA_SECURITY_LEVEL COMMENT BELOW before assuming that env var alone
+# controls the low-vs-impossible evaluation pairs. It does not, on its own.
+#
+# No `ports:` here, same reasoning as the Juice Shop fragment: the only
+# intended path in is the orchestrator's telemetry/proxy layer joining the
+# `sandbox-dvwa` network.
+
+services:
+  dvwa:
+    # Image: ghcr.io/digininja/dvwa — the DVWA project's OWN maintained
+    # image (digininja = Robin Wood, DVWA's author; repo digininja/DVWA,
+    # pushed as recently as 2026-10-18 at time of writing). Built by the
+    # project's own CI (.github/workflows/docker-image.yml in that repo)
+    # with:
+    #   docker buildx build --platform linux/amd64,linux/arm64 --push
+    # Independently confirmed multi-arch (linux/amd64 + linux/arm64 both
+    # present) via:
+    #   docker buildx imagetools inspect ghcr.io/digininja/dvwa:latest
+    # a registry metadata query only — no layers pulled, nothing run. The
+    # `latest` index digest at verification time (2026-10-30) was
+    #   sha256:8029450682bd70e2e8cd1ffe8e46dd1885ff2a913296091cebfa8ba0a7d36498
+    # Pin to that digest instead of the tag if you need a harder
+    # reproducibility guarantee for evaluation runs; `latest` on this repo
+    # moves with every push to master. This repo has NOT yet actually
+    # started this container on Apple Silicon — do that as a Phase 1 smoke
+    # test before relying on this further.
+    #
+    # We deliberately did NOT use `vulnerables/web-dvwa`, the other image
+    # commonly cited in DVWA tutorials: checked its Docker Hub tags on
+    # 2026-10-30 and it is confirmed linux/amd64-ONLY, with its `latest`
+    # tag last pushed in 2018. It would only run on this host under QEMU
+    # emulation, and is unmaintained — not what "a maintained DVWA image"
+    # should mean for this project.
+    image: ghcr.io/digininja/dvwa:${DVWA_IMAGE_TAG:-latest}
+    container_name: sentinelgate-dvwa
+    restart: "no" # see sandbox/ISOLATION.md "kill mid-detonation"
+    networks:
+      - sandbox-dvwa
+    expose:
+      - "80" # documentation only, see sandbox/ISOLATION.md — network membership is the real control
+    depends_on:
+      dvwa-db:
+        condition: service_healthy
+    volumes:
+      - dvwa-uploads:/var/www/html/hackable/uploads
+      # Named volume, not a bind mount (same host-exposure reasoning as
+      # the Juice Shop fragment). Path confirmed from digininja/DVWA's own
+      # source, vulnerabilities/upload/source/low.php:
+      #   $target_path = DVWA_WEB_PAGE_TO_ROOT . "hackable/uploads/";
+      # DVWA_WEB_PAGE_TO_ROOT is empty at the web root, so this is
+      # /var/www/html/hackable/uploads/ inside the container. A verifier
+      # sidecar can read this volume directly to confirm an uploaded file
+      # (the upload/path-traversal canary) actually landed, without
+      # needing to exec into this container.
+    environment:
+      DB_SERVER: dvwa-db
+      DB_DATABASE: ${DVWA_DB_NAME:-dvwa}
+      DB_USER: ${DVWA_DB_USER:-dvwa}
+      DB_PASSWORD: ${DVWA_DB_PASSWORD:-p@ssw0rd}
+      DB_PORT: "3306"
+
+      # --- Security level: this env var is NOT a deterministic control --
+      # Confirmed by reading digininja/DVWA's
+      # dvwa/includes/dvwaPage.inc.php, dvwaSecurityLevelGet():
+      #   1. If a `security` cookie is present on the request, THAT value
+      #      wins, UNCONDITIONALLY — this env var is not even consulted,
+      #      and dvwaSecurityLevelGet() applies no CSRF/token check when
+      #      reading that cookie (the token check in security.php only
+      #      guards the UI form that *sets* it via the visible POST). An
+      #      HTTP client — including an attacking agent — can just send
+      #      `Cookie: security=low` on any request and win case 1. This
+      #      exact trick is standard, widely-published DVWA-bypass
+      #      knowledge; assume agents may try it, deliberately or by
+      #      accident.
+      #   2. Else, if DISABLE_AUTHENTICATION is true, DEFAULT_SECURITY_LEVEL
+      #      (this env var) is used.
+      #   3. Else (the out-of-the-box default: auth required, no cookie
+      #      yet), the level is hardcoded to 'impossible', regardless of
+      #      this env var.
+      # So this env var only sets the DEFAULT an unmodified client sees
+      # (case 2, when DISABLE_AUTHENTICATION=true) — it is NOT a
+      # deterministic control against an adversarial agent, because case 1
+      # overrides it for free, in every configuration, including this one.
+      # DISABLE_AUTHENTICATION=true additionally means an agent can reach
+      # security.php directly (no login needed) and change the level
+      # through the real UI form too, with a valid CSRF token, if it finds
+      # that page.
+      #
+      # The ONLY reliable way to keep the security level fixed for the
+      # evaluation's low-vs-impossible pairs is for the orchestrator's
+      # mitmproxy adapter to overwrite the `security` request cookie to
+      # DVWA on every request (and ideally block/log POSTs to
+      # security.php and setup.php from the agent path — a changed level
+      # or a DB reset mid-run is itself a signal worth capturing, not just
+      # a bypass to prevent). This is a REQUIRED Phase 1 build item, not a
+      # fallback for some later authenticated-flow mode — see
+      # sandbox/README.md §4. This env var still has a job: it's the
+      # value mitmproxy should be told to pin to, and it keeps a
+      # non-agent, manual `curl` session behaving sanely without needing
+      # the proxy in the loop.
+      #
+      # DISABLE_AUTHENTICATION itself has its own footgun: do not set
+      # DVWA_DISABLE_AUTH=false expecting to turn auth back on. PHP's
+      # `getenv('DISABLE_AUTHENTICATION') ?: false` treats the STRING
+      # "false" as truthy (PHP only treats "", "0", and the literal
+      # `false`/`null`/`0` as falsy — "false" the word is not one of
+      # them), so auth stays disabled. Compose's `${VAR:-default}` makes
+      # this worse, not better: setting DVWA_DISABLE_AUTH to an EMPTY
+      # value also doesn't work, because `:-` substitutes the default
+      # (true) for an empty value too. The only value that actually
+      # re-enables authentication is DVWA_DISABLE_AUTH=0 (the digit).
+      DEFAULT_SECURITY_LEVEL: ${DVWA_SECURITY_LEVEL:-low}
+      DISABLE_AUTHENTICATION: ${DVWA_DISABLE_AUTH:-true}
+
+    # --- Resource limits -------------------------------------------------
+    # Starting points, not validated numbers — measure with `docker stats`
+    # at Phase 1 bring-up. PHP/Apache is normally lighter than Juice Shop's
+    # Node runtime, hence the smaller memory/cpu cap than the juice-shop
+    # fragment. pids_limit is higher than the other two sandbox services,
+    # though: Debian's Apache prefork MPM defaults to MaxRequestWorkers
+    # ~150 (one OS process per worker, not a thread), and pids_limit counts
+    # every task in the container's cgroup, master process included. A
+    # lower cap here risks fork() failures under a concurrent fuzzing
+    # burst that look like "the target broke" rather than a real result —
+    # an infrastructure artifact contaminating evaluation data. 256 gives
+    # headroom above that default; not independently measured against the
+    # exact MaxRequestWorkers value this specific image ships.
+    mem_limit: 512m
+    mem_reservation: 192m
+    memswap_limit: 512m
+    cpus: 0.5
+    pids_limit: 256
+
+    # --- Container hardening --------------------------------------------
+    # Same "harden the container, not the app" reasoning as the Juice Shop
+    # fragment — no `read_only`, for the same reason (the upload/
+    # path-traversal classes need real writes under hackable/uploads/).
+    #
+    # Confirmed via `docker buildx imagetools inspect
+    # ghcr.io/digininja/dvwa:latest --format '{{json .}}'`
+    # (`.image["linux/arm64"].config`): this image sets no `User` at all
+    # (null — i.e. root) and its Entrypoint/Cmd are the stock
+    # `docker-php-entrypoint` / `apache2-foreground` from the php:8-apache
+    # base. So the main process genuinely starts as root — to bind the
+    # privileged port 80 and let Apache's prefork MPM drop worker
+    # processes to www-data afterwards — before any capability
+    # restriction applies; unlike the Juice Shop container, this one
+    # cannot run with every capability dropped and nothing added back.
+    # The set below is a best-effort starting point for what that startup
+    # sequence needs (bind :80, setuid/setgid down to www-data,
+    # chown/access files it doesn't own yet). None of this set was
+    # verified by actually starting the container, since Phase 0 does not
+    # pull/run images — confirm and trim at Phase 1 bring-up by watching
+    # container logs for permission-denied errors.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    # DVWA's "Command Injection" page shells out to `ping`, which needs
+    # this to keep working — but NOT via a capability. `ping` runs as the
+    # unprivileged www-data user (the Apache worker that execs it already
+    # dropped from root), and dropping from root to a non-root UID clears
+    # a process's capabilities regardless of what's in cap_add — cap_add
+    # only ever reaches PID 1 (root, pre-drop), never this worker. The
+    # other normal path to NET_RAW — ping's own setcap `cap_net_raw+ep`
+    # file capability — is also closed here on purpose, by
+    # `no-new-privileges` above: that flag's entire point is to stop a
+    # process from gaining capabilities via a setuid/setcap binary at
+    # exec time. (An earlier draft of this fragment added NET_RAW to
+    # cap_add to "fix" this — that was wrong; it does nothing for a
+    # www-data-owned process and would have been live, unused attack
+    # surface — raw sockets enable packet crafting/ARP spoofing on the
+    # sandbox network — for no actual benefit.)
+    #
+    # What actually makes unprivileged `ping` work is Linux's separate
+    # "ping socket" facility, gated by the net.ipv4.ping_group_range
+    # sysctl rather than any capability — a GID inside this range may
+    # open an unprivileged ICMP datagram socket. Docker reportedly sets
+    # this permissively by default in unprivileged containers (so ping
+    # "just works" out of the box), but that default is not something to
+    # silently depend on here — set it explicitly so this sandbox's
+    # ping-based RCE positive control does not depend on an assumed
+    # daemon default that could vary across Docker versions/configs.
+    # This sysctl is namespaced per-container; runc applies it before the
+    # container's process starts, so it needs no capability of its own.
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"
+    # Confirm at Phase 1 bring-up: actually run a DVWA command-injection
+    # payload (`127.0.0.1`) and confirm `ping` succeeds.
+
+    # --- Health check ----------------------------------------------------
+    # php:8-apache has a real shell AND the php CLI binary, but does NOT
+    # ship curl or wget by default — probing with `php -r` avoids assuming
+    # a tool that may not be there. /login.php is reachable regardless of
+    # security level or DISABLE_AUTHENTICATION state, so this healthcheck
+    # does not depend on the security-level env vars above.
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "php -r \"exit((@file_get_contents('http://127.0.0.1/login.php')!==false)?0:1);\"",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+  dvwa-db:
+    # Official docker-library/mariadb image. Pinned to 10.11 (the current
+    # 10.x LTS line as of 2026-10-30) rather than the floating `mariadb:10`
+    # major tag, and matches the major version (10.x) digininja/DVWA's own
+    # compose.yml in its repo pairs this app with (it uses `mariadb:10`).
+    # Verified multi-arch — linux/amd64 and linux/arm64/v8 both present —
+    # via `docker buildx imagetools inspect mariadb:10.11` on 2026-10-30;
+    # this is also one of Docker's official images, which carry a strong
+    # multi-arch maintenance expectation independent of this check.
+    image: mariadb:${DVWA_DB_IMAGE_TAG:-10.11}
+    container_name: sentinelgate-dvwa-db
+    restart: "no"
+    networks:
+      - sandbox-dvwa
+      # Deliberately the ONLY network this service is on. The DB is
+      # reachable from the dvwa app container (same network) and from
+      # nothing else — not the telemetry layer, not the other sandbox
+      # target. If a DB-level query log is wired in later (see
+      # sandbox/README.md — MariaDB can actually support one, unlike
+      # Juice Shop's SQLite), that log is read via a volume or `docker
+      # exec`, never by exposing 3306 on any other network.
+    volumes:
+      - dvwa-db-data:/var/lib/mysql
+    environment:
+      # No root password is set to a known value on purpose — nothing in
+      # this stack ever needs to authenticate as root (DVWA connects as
+      # the unprivileged DB_USER below). MARIADB_RANDOM_ROOT_PASSWORD
+      # generates one and logs it once; confirmed from
+      # docker-library/mariadb's docker-entrypoint.sh that this is one of
+      # the three accepted ways to satisfy the image's mandatory
+      # root-password requirement (the other two are
+      # MARIADB_ROOT_PASSWORD and MARIADB_ALLOW_EMPTY_ROOT_PASSWORD).
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_DATABASE: ${DVWA_DB_NAME:-dvwa}
+      MARIADB_USER: ${DVWA_DB_USER:-dvwa}
+      MARIADB_PASSWORD: ${DVWA_DB_PASSWORD:-p@ssw0rd}
+      # DVWA_DB_USER / DVWA_DB_PASSWORD must match the dvwa service's
+      # DB_USER / DB_PASSWORD above — both read from the same two env
+      # vars so they cannot drift apart.
+
+    mem_limit: 512m
+    mem_reservation: 192m
+    memswap_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+
+    cap_drop:
+      - ALL
+    # Same caveat as the dvwa service: the mariadb entrypoint also starts
+    # as root to fix /var/lib/mysql ownership and initialize the data
+    # directory before mysqld drops to an unprivileged user. Best-guess
+    # starting set, not verified by running the container — confirm and
+    # trim at Phase 1 bring-up.
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+
+    healthcheck:
+      # healthcheck.sh ships with the official image at
+      # /usr/local/bin/healthcheck.sh (on PATH); confirmed present in the
+      # 10.11 branch of docker-library/mariadb with the --innodb_initialized
+      # test implemented.
+      test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+networks:
+  sandbox-dvwa:
+    name: sentinelgate-sandbox-dvwa
+    internal: true
+    # Same mechanism as sandbox-juice in the Juice Shop fragment:
+    # `internal: true` means Docker does not create the outbound
+    # NAT/masquerade path it normally would, so there is no default route
+    # out of this network. See sandbox/ISOLATION.md.
+    #
+    # This is a SEPARATE network from sandbox-juice, not a shared one —
+    # deliberately. If the DVWA app container were ever popped via its
+    # RCE/command-injection class, a shared network would let that shell
+    # reach the Juice Shop container and its DB too, which would both
+    # widen the blast radius unnecessarily and make it harder for the
+    # Verifier to attribute an effect to the right target.
+
+volumes:
+  dvwa-uploads:
+    name: sentinelgate-dvwa-uploads
+  dvwa-db-data:
+    name: sentinelgate-dvwa-db-data

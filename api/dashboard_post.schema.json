@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinelgate.dev/schemas/dashboard_post.schema.json",
+  "title": "SentinelGate Dashboard Ingestion Payload",
+  "description": "Body the CLI/Docker image POSTs to a scan's configured dashboard_report_url once that scan reaches a terminal state (completed or failed). The dashboard is reporting-only: it stores and displays this payload for scan history and performs no scan configuration -- nothing it returns is consumed by the gate decision. A failure to deliver this POST (network error, dashboard unreachable, non-2xx response, etc.) is best-effort and MUST NOT change the CLI's exit code: the pass/block/inconclusive decision is already final by the time this POST is attempted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "routing",
+    "report"
+  ],
+  "properties": {
+    "routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "pipeline_run_id"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Repository the scan was run for, e.g. 'org/repo' (GitHub owner/name form) or an equivalent identifier for a non-GitHub CI."
+        },
+        "pipeline_run_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CI-provided run identifier (e.g. a GitHub Actions run id), used by the dashboard to group/correlate this scan with a specific pipeline execution."
+        },
+        "commit_sha": {
+          "type": "string",
+          "description": "Optional git commit SHA the scan ran against."
+        }
+      },
+      "description": "Minimal routing metadata only -- which repo/pipeline-run this evidence report came from. The dashboard does no configuration, so nothing here is a setting; it exists purely so the dashboard can group scans by repository and pipeline run."
+    },
+    "report": {
+      "$ref": "./evidence_report.schema.json",
+      "description": "The full evidence report for this scan, identical in shape to the body returned by GET /scans/{scan_id}/evidence. Always the complete report, not a summary -- the dashboard has no separate endpoint to fetch the rest."
+    }
+  }
+}

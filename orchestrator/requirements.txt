@@ -1,0 +1,35 @@
+# orchestrator/requirements.txt -- dependencies for the orchestrator package (orchestrator/graph.py,
+# orchestrator/report_builder.py) and its tests.
+#
+# This is a fragment, not the whole project's requirements -- install it on its own
+# (`pip install -r orchestrator/requirements.txt`) if you only need this package, or fold it
+# into a project-wide requirements file later. Versions pinned to what was actually installed
+# and tested against in this environment (2026-10-31).
+
+# The LangGraph StateGraph this package wires every scan around. Same pin as
+# agents/requirements.txt (agents.base.make_langgraph_node's own declared dependency) --
+# deliberately kept identical, not independently chosen, since orchestrator/graph.py compiles a
+# real StateGraph directly around agents.base's node factory and the two must stay compatible.
+langgraph==1.2.9
+
+# jsonschema[format-nongpl] + rfc3986-validator, NOT jsonschema[format]/rfc3987: rfc3987 is
+# GPL-3.0-or-later (verifier/requirements.txt already made, and documented, this exact swap for
+# the same reason -- orchestrator/report_builder.py self-validates every assembled evidence
+# report against api/evidence_report.schema.json with format assertion ON, the same
+# docs/api-contract.md Sec7 requirement every other schema-validating component in this project
+# follows).
+jsonschema[format-nongpl]==4.26.0
+rfc3986-validator==0.1.1
+
+# agents.payloads (payload/technique library), agents.base/agents.llm_client (the agent
+# runtime), guardrails.* (outcome/budgets/allowlist/llm_routing), and verifier.* (verify/flow_log/
+# canary/playwright_check) are all first-party, in-repo packages -- not installed from PyPI, so
+# not listed here. Their own requirements.txt files (agents/requirements.txt,
+# guardrails/requirements.txt, verifier/requirements.txt) are this package's transitive
+# dependencies, the same convention db/requirements.txt and rag/requirements.txt already use for
+# cross-package, in-repo imports in this project.
+
+# -- test-only dependencies below; not needed to import/use this package itself, only to run
+# orchestrator/tests/.
+httpx==0.28.1
+pytest==9.1.1

@@ -1,0 +1,39 @@
+# requirements.txt -- repo-root dependencies for cli.py (the `sentinelgate` CLI). No top-level
+# requirements.txt previously existed in this repo -- checked before creating this one, per this
+# task's own brief; every other package (guardrails/, agents/, rag/, dashboard/, db/, verifier/,
+# api/, orchestrator/) has its OWN requirements.txt fragment, each noting "fold into a
+# project-wide requirements file later." cli.py lives at the repo root, not inside any one
+# package, and genuinely needs a home for its own direct dependencies -- this is that home.
+#
+# cli.py's own argument parsing uses argparse (stdlib -- no dependency needed for that).
+#
+# To run the full test suite across every package, install every *_requirements.txt fragment,
+# not just this file:
+#   pip install -r requirements.txt -r api/requirements.txt -r orchestrator/requirements.txt \
+#     -r guardrails/requirements.txt -r agents/requirements.txt -r rag/requirements.txt \
+#     -r db/requirements.txt -r dashboard/requirements.txt -r verifier/requirements.txt
+#
+# Versions pinned to what was actually installed and tested against in this environment
+# (2026-10-31) -- kept identical to api/requirements.txt's own pins for the packages both files
+# list, since cli.py starts api/main.py's own FastAPI app in-process (see cli.py's module
+# docstring for why in-process, not a subprocess).
+
+PyYAML==6.0.3
+httpx==0.28.1
+uvicorn==0.30.1
+fastapi==0.111.1
+
+# jsonschema[format-nongpl] + rfc3986-validator, NOT jsonschema[format]/rfc3987 (GPL-3.0-or-later
+# -- see api/requirements.txt's identical note): cli.py schema-validates the evidence report it
+# fetches before mapping it to an exit code (never trusts an already-terminal-but-invalid report
+# enough to call it "pass").
+jsonschema[format-nongpl]==4.26.0
+rfc3986-validator==0.1.1
+rfc3339-validator==0.1.4
+referencing==0.37.0
+
+# orchestrator.*, guardrails.*, agents.*, verifier.* are first-party, in-repo packages -- not
+# installed from PyPI, so not listed here; see each package's own requirements.txt.
+
+# -- test-only dependency below; not needed to run cli.py itself, only tests/test_cli.py.
+pytest==9.1.1

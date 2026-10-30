@@ -1,0 +1,33 @@
+# api/requirements.txt -- dependencies for api/main.py (the per-scan orchestrator API) and its
+# tests. No requirements.txt previously existed under api/ -- checked before creating this one,
+# per this task's own brief.
+#
+# This is a fragment, not the whole project's requirements -- install it on its own
+# (`pip install -r api/requirements.txt`) if you only need this package, or fold it into a
+# project-wide requirements file (see the repo-root requirements.txt, which this file's own
+# pins are kept identical to for fastapi/uvicorn/httpx/pyyaml/jsonschema). Versions pinned to
+# what was actually installed and tested against in this environment (2026-10-31).
+
+fastapi==0.111.1
+uvicorn==0.30.1
+httpx==0.28.1
+PyYAML==6.0.3
+
+# jsonschema[format-nongpl] + rfc3986-validator, NOT jsonschema[format]/rfc3987: rfc3987 is
+# GPL-3.0-or-later (verifier/requirements.txt and orchestrator/requirements.txt already made,
+# and documented, this exact swap for the same reason). api/main.py validates every POST /scans
+# body against api/openapi.yaml's real ScanCreateRequest schema, with format assertion ON
+# (docs/api-contract.md Sec7) -- this module is explicitly named in that section as one of the
+# three components (verifier, CLI, dashboard -- and, concretely, this backend) that must get
+# this right.
+jsonschema[format-nongpl]==4.26.0
+rfc3986-validator==0.1.1
+rfc3339-validator==0.1.4
+referencing==0.37.0
+
+# orchestrator.*, guardrails.*, agents.* are first-party, in-repo packages -- not installed from
+# PyPI, so not listed here; see orchestrator/requirements.txt, guardrails/requirements.txt,
+# agents/requirements.txt for their own transitive dependencies.
+
+# -- test-only dependencies below; not needed to run this app itself, only api/tests/.
+pytest==9.1.1

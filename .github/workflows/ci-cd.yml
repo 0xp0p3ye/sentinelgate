@@ -1,0 +1,53 @@
+# Sample CI/CD pipeline demonstrating SentinelGate as a release gate.
+#
+# Runs on a SELF-HOSTED runner, not a GitHub-hosted one — GitHub-hosted
+# runners have no local Ollama/Docker stack and no Metal/GPU acceleration;
+# this scan needs the local LLM + sandboxed Docker targets that only exist
+# on the dev machine this runner is registered on. See the infra
+# verification spike in to-do.md for confirming the GitHub plan allows a
+# self-hosted runner on this repo.
+#
+# SECURITY NOTE: self-hosted runners on a PUBLIC repo execute arbitrary
+# fork-PR code by default — only register this runner against a PRIVATE
+# repo, or restrict it to `pull_request_target`-style trusted triggers.
+
+name: SentinelGate security gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  sentinelgate-scan:
+    runs-on: self-hosted
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bring up sandbox + infra stack
+        run: docker compose up -d --wait
+
+      - name: Run SentinelGate
+        id: sentinelgate
+        uses: ./ # swap to a pinned `sentinelgate/sentinelgate-action@vX` once published
+        with:
+          config: sentinelgate.yml
+          # No llm-provider/llm-api-key-env set — uses the zero-config local
+          # default (Ollama, qwen2.5:7b-instruct). To use a BYOK cloud
+          # provider instead, set a repo/environment secret (e.g.
+          # SENTINELGATE_OPENAI_API_KEY) and reference its NAME here:
+          # llm-provider: openai
+          # llm-api-key-env: SENTINELGATE_OPENAI_API_KEY
+          dashboard-report-url: ${{ vars.SENTINELGATE_DASHBOARD_URL }}
+
+      - name: Report verdict
+        if: always()
+        run: |
+          echo "## SentinelGate verdict: \`${{ steps.sentinelgate.outputs.gate_verdict }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Exit code: ${{ steps.sentinelgate.outputs.exit_code }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tear down sandbox stack
+        if: always()
+        run: docker compose down -v

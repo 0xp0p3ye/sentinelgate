@@ -1,0 +1,298 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinelgate.local/guardrails/config.schema.json",
+  "title": "SentinelGate Guardrail Policy Configuration",
+  "description": "Machine-readable, enforceable subset of guardrails/POLICY.md: budget limits, target allowlist, fail-safe toggle, and the LLM-provider-for-hostile-content rule. Loaded at runtime by Phase 2's guardrails loader. This schema intentionally covers only what is enforceable at config-load time or structurally checkable here; see POLICY.md section 8 for what Phase 2 must additionally validate at runtime (DNS-resolved-IP checks, cross-field numeric comparisons, the exit-code contract, and the image-ceiling-clamp rule).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "mode", "budgets", "fail_safe", "target_allowlist", "llm_routing", "hitl"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "Tracks POLICY.md's section numbering. Bump when a change to an enforceable rule lands.",
+      "examples": ["0.1.0-phase0"]
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["gate", "evaluation"],
+      "description": "'gate' is the only mode a real CI invocation may use (POLICY.md section 7). 'evaluation' is for the offline Phase 5 ablation harness only and must never produce a value consumed as a real exit code or posted to the production dashboard."
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "max_steps_per_agent",
+        "max_steps_per_scan",
+        "max_retries_per_step",
+        "max_tokens_per_agent",
+        "max_tokens_per_scan",
+        "max_wallclock_seconds_per_agent",
+        "max_wallclock_seconds_per_scan",
+        "on_breach"
+      ],
+      "properties": {
+        "max_steps_per_agent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 15,
+          "description": "One step = one LLM call + one tool action. Upper bound 50 is the image-level ceiling (POLICY.md section 2.2); repo config may only set a value <= the loaded image's ceiling."
+        },
+        "max_steps_per_scan": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 80,
+          "description": "Aggregate steps across every agent (static + dynamic) in one scan. This is the guardrail-policy counterpart of api/openapi.yaml ScanCreateRequest.budget.max_steps (POLICY.md section 4.3) -- that field is scan-aggregate only and has no per-agent concept; a per-request override of this value must be clamped to this ceiling, never allowed above it."
+        },
+        "max_retries_per_step": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 2,
+          "description": "Bounded retries on transient step failure (e.g. sandbox HTTP timeout, local-model connection hiccup), counted against the same step's budget. Not a free retry."
+        },
+        "max_tokens_per_agent": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 200000,
+          "default": 40000,
+          "description": "Prompt + completion tokens combined, summed across all of one agent's steps. PROVISIONAL default -- see POLICY.md section 2.1 for the throughput arithmetic behind this number; recalibrate in Phase 5. Upper bound 200000 is the image-level ceiling."
+        },
+        "max_tokens_per_scan": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 800000,
+          "default": 220000,
+          "description": "Ceiling across all agents (static + dynamic) in one scan. Counterpart of api/openapi.yaml ScanCreateRequest.budget.max_tokens (POLICY.md section 4.3); a per-request override must be clamped to this ceiling, never allowed above it. Upper bound 800000 is the image-level ceiling."
+        },
+        "max_wallclock_seconds_per_agent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "default": 900,
+          "description": "PROVISIONAL -- coupled to max_tokens_per_agent and the assumed local decode throughput; see POLICY.md section 2.1. Recalibrate together, not independently. Upper bound 3600 is the image-level ceiling."
+        },
+        "max_wallclock_seconds_per_scan": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7200,
+          "default": 2400,
+          "description": "Whole-scan ceiling; assumes bounded parallelism across agents, not a strict sequential sum. Counterpart of api/openapi.yaml ScanCreateRequest.budget.max_wall_clock_seconds (POLICY.md section 4.3); a per-request override must be clamped to this ceiling, never allowed above it. Upper bound 7200 is the image-level ceiling."
+        },
+        "max_spend_usd_per_scan": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.00,
+          "description": "Meaningful only when llm_routing.cloud_opt_in.enabled is true. Always $0.00 in effect for local-only runs. Computed from measured token counts times llm_routing.cloud_opt_in.pricing_usd_per_million -- never a hardcoded vendor price. Counterpart of api/openapi.yaml ScanCreateRequest.budget.max_spend_usd (POLICY.md section 4.3); a per-request override must be clamped to this ceiling, never allowed above it."
+        },
+        "on_breach": {
+          "type": "string",
+          "const": "inconclusive",
+          "default": "inconclusive",
+          "description": "Fixed by POLICY.md section 2.4/4. Not configurable: breach of any budget always resolves to inconclusive, never a silent retry-forever or a different outcome."
+        }
+      }
+    },
+    "fail_safe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "unresolved_verdict_action"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "May only be false when mode = 'evaluation' (POLICY.md section 7). Pinned true whenever mode = 'gate' -- enforced by the allOf conditional below."
+        },
+        "unresolved_verdict_action": {
+          "type": "string",
+          "const": "block",
+          "default": "block",
+          "description": "The fail-safe rule itself: any timeout, sandbox/telemetry failure, budget breach, or internal error resolves to inconclusive, and inconclusive is treated identically to block by the Gate (POLICY.md section 4). Exact exit-code numbers are api-designer's docs/api-contract.md's call, not this schema's -- kept out of this file to avoid two sources of truth drifting."
+        }
+      }
+    },
+    "target_allowlist": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target_id", "base_url", "network_class", "isolation_claim"],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{1,63}$",
+            "description": "The only handle a scan request may reference; anything not listed here is rejected before any agent is spawned (POLICY.md section 3.1)."
+          },
+          "base_url": {
+            "type": "string",
+            "pattern": "^https?://",
+            "description": "Structural check only. Phase 2 must additionally resolve this at connect time and re-check on every request/redirect against network_class's requirement (POLICY.md section 3.2/3.3/8) -- DNS resolution is not expressible in this schema."
+          },
+          "network_class": {
+            "type": "string",
+            "enum": ["sandbox-private", "external-intentional"],
+            "description": "'sandbox-private' targets must resolve to a private/loopback/link-local address at runtime. 'external-intentional' is the narrow carve-out (e.g. PortSwigger Web Security Academy) that gets no isolation claim at all."
+          },
+          "isolation_claim": {
+            "type": "string",
+            "enum": ["container", "none"],
+            "description": "Must be 'container' for sandbox-private targets and 'none' for external-intentional targets -- enforced by the allOf conditionals below, not left to the operator to set consistently by hand."
+          },
+          "authorization_basis": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Required for external-intentional targets so the carve-out can't be used as a bare bypass of the private-IP rule for an arbitrary public host (POLICY.md section 3.2)."
+          }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "network_class": { "const": "external-intentional" } }, "required": ["network_class"] },
+            "then": {
+              "properties": { "isolation_claim": { "const": "none" } },
+              "required": ["isolation_claim", "authorization_basis"]
+            }
+          },
+          {
+            "if": { "properties": { "network_class": { "const": "sandbox-private" } }, "required": ["network_class"] },
+            "then": {
+              "properties": { "isolation_claim": { "const": "container" } }
+            }
+          }
+        ]
+      }
+    },
+    "llm_routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default_provider", "cloud_opt_in"],
+      "properties": {
+        "default_provider": {
+          "type": "string",
+          "const": "local",
+          "description": "Fixed. Local-only is the default for both hostile content and planning with zero config (POLICY.md section 5.1). Value is 'local', not 'ollama', to match api/evidence_report.schema.json's LlmProvider enum (local|openai|anthropic) exactly -- the underlying local inference server is Ollama running Qwen2.5, but the provider-slot identifier this config and the API request/report share is 'local'."
+        },
+        "cloud_opt_in": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Gate for the planning/control tier only (POLICY.md section 5.2, tier 1). Raw/hostile content still defaults to local even when this is true, unless scope below also opts it in."
+            },
+            "provider": {
+              "type": "string",
+              "enum": ["openai", "anthropic"],
+              "description": "Required when enabled = true."
+            },
+            "api_key_env": {
+              "type": "string",
+              "pattern": "^[A-Z_][A-Z0-9_]*$",
+              "description": "Name of the environment variable / CI secret holding the key. This config is committed to the repo being gated -- it must never contain a key value, only the variable name to read at runtime."
+            },
+            "scope": {
+              "type": "string",
+              "enum": ["planning_only", "planning_and_raw_content"],
+              "default": "planning_only",
+              "description": "'planning_only' (tier 1, POLICY.md section 5.2) sends only locally-extracted, redacted, structured fields to cloud. 'planning_and_raw_content' additionally allows raw target HTTP bodies and raw RAG-retrieved documents to route to cloud (tier 2) and requires raw_content_tradeoff_acknowledged = true."
+            },
+            "raw_content_tradeoff_acknowledged": {
+              "type": "boolean",
+              "default": false,
+              "description": "Must be true when scope = 'planning_and_raw_content'. This is the 'explicitly opted in AND been told the tradeoff' signal (POLICY.md section 5.2/5.3); the CLI also prints a warning banner at scan start and the evidence report records this flag."
+            },
+            "pricing_usd_per_million": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "User-supplied current pricing for their own key/plan -- never a hardcoded vendor price in this schema or POLICY.md, since prices change (POLICY.md section 2.3).",
+              "required": ["input", "output"],
+              "properties": {
+                "input": { "type": "number", "minimum": 0 },
+                "output": { "type": "number", "minimum": 0 }
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+              "then": { "required": ["provider", "api_key_env", "pricing_usd_per_million"] }
+            },
+            {
+              "if": { "properties": { "scope": { "const": "planning_and_raw_content" } }, "required": ["scope"] },
+              "then": { "properties": { "raw_content_tradeoff_acknowledged": { "const": true } }, "required": ["raw_content_tradeoff_acknowledged"] }
+            }
+          ]
+        }
+      }
+    },
+    "hitl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "confidence_review_lower_bound", "confidence_review_upper_bound"],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "May only be false when mode = 'evaluation' (POLICY.md section 7), same restriction as fail_safe.enabled."
+        },
+        "confidence_review_lower_bound": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "default": 0.05,
+          "description": "Load-bearing, not just a defensive epsilon: per POLICY.md section 6.1's outcome table, confidence below this bound is treated as too little signal for a human review to usefully add to, and resolves automatically (BLOCK for a confirmed_exploitable finding, INCONCLUSIVE for a non-confirmed one) without being offered as reviewable -- distinct from the reviewable band [this bound, confidence_review_upper_bound). This is separate from, and does not replace, the structural fact that a true no-signal case is already its own Finding.verdict=inconclusive value in api/evidence_report.schema.json, which never reaches a confidence comparison at all."
+        },
+        "confidence_review_upper_bound": {
+          "type": "number",
+          "minimum": 0.7,
+          "maximum": 1,
+          "default": 0.7,
+          "description": "This is the same knob as api/openapi.yaml ScanCreateRequest.confidence_threshold (default 0.7 there too, deliberately kept equal -- see POLICY.md section 4.3, which unifies the two names/values). It is this policy's floor for that value: a per-request confidence_threshold override may only be set >= this floor (stricter), never below it. The schema minimum (0.7) is this field's OWN image-level floor, mirroring the budget fields' maximum ceilings in the opposite direction (POLICY.md section 2.2) -- a repo-config value below 0.7 is rejected, not honored, so this field can only be raised from its current default, never lowered, until that floor itself is revisited (owner-confirm). Phase 2 must enforce confidence_review_lower_bound < confidence_review_upper_bound at runtime (POLICY.md section 8) -- not expressible as a portable cross-field check in this schema."
+        },
+        "stale_after_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 86400,
+          "description": "Advisory only, for a dashboard triage queue. Not a control-flow timeout -- the orchestrator never blocks waiting on a human (POLICY.md section 6.2)."
+        },
+        "mandatory_for_dynamic_agent_pass": {
+          "type": "boolean",
+          "const": true,
+          "default": true,
+          "description": "Fixed. Any PASS-direction verdict from a dynamic (new-CVE) agent requires human sign-off regardless of confidence score; only a confirmed BLOCK from a dynamic agent is released immediately (POLICY.md section 6.4)."
+        }
+      }
+    },
+    "prompt_injection_defense": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_observation_chars": {
+          "type": "integer",
+          "minimum": 100,
+          "default": 8000,
+          "description": "Hard truncation ceiling per observation field (POLICY.md section 1.2). Bounds both token spend and injected-payload size."
+        },
+        "ml_classifier_enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Stretch mechanism (llm-guard / LlamaFirewall PromptGuard2), not in MVP. Independently togglable in either mode since turning it on is strictly additive safety, never a reduction (POLICY.md section 1.3)."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "mode": { "const": "gate" } }, "required": ["mode"] },
+      "then": {
+        "properties": {
+          "fail_safe": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+          "hitl": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+# SentinelGate RAG pipeline dependencies (rag/ingest.py, rag/retrieve.py, rag/tests/test_rag.py).
+#
+# Versions pinned to what was actually installed and tested against in this environment
+# (2026-10-31). qdrant-client 1.20.0 is a newer client-library release than the qdrant/qdrant
+# server image pinned in the top-level docker-compose.yml (v1.12.4) -- the REST surface this
+# package actually uses (collections, upsert, query_points, payload filtering) is stable across
+# that range, and the client/server method signatures used here were confirmed directly against
+# this exact installed client version (see the task's final response), not assumed from memory.
+# If a live-stack integration run ever reports a client/server compatibility warning, re-pin
+# qdrant-client to a version matching the server's own release line instead of silently ignoring
+# the warning.
+
+requests==2.34.2
+qdrant-client==1.20.0
+
+# Test-only (also already required by the rest of the project -- see tests/unit/test_api_contract.py):
+pytest==9.1.1

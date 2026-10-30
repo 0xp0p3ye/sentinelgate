@@ -1,0 +1,14 @@
+[
+  {
+    "target_id": "juice-shop",
+    "base_url": "http://juice-shop:3000",
+    "network_class": "sandbox-private",
+    "isolation_claim": "container"
+  },
+  {
+    "target_id": "dvwa",
+    "base_url": "http://dvwa:80",
+    "network_class": "sandbox-private",
+    "isolation_claim": "container"
+  }
+]

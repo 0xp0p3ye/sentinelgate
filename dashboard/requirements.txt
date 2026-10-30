@@ -1,0 +1,79 @@
+# dashboard/requirements.txt -- dependencies for dashboard/api.py,
+# dashboard/queries.py, and (appended by a later task) dashboard/crypto.py,
+# dashboard/auth.py, dashboard/vendors.py, dashboard/vendor_test.py,
+# dashboard/analytics.py (and all of their tests).
+#
+# This service imports db.repository directly (that module's own documented
+# usage pattern -- see db/repository.py's docstring: "The dashboard and
+# orchestrator ... import these functions directly"), and -- appended by
+# the same later task above -- guardrails.config_loader (GET /config) and
+# agents.llm_client (dashboard/vendor_test.py, via agents/base.py's own
+# `import httpx`, which is the one new cross-package runtime dependency
+# this addition introduces: neither guardrails/ nor agents/ was imported
+# by this service at all before). Install all four requirements files
+# together from the repo root:
+#
+#   pip install -r dashboard/requirements.txt -r db/requirements.txt -r guardrails/requirements.txt -r agents/requirements.txt
+#
+# Checked empirically (not assumed) that this does NOT silently drag in
+# anything unexpectedly heavy: `import dashboard.api` was traced with a
+# bare `sys.modules` before/after diff, and a `builtins.__import__` spy
+# for the specific case of its least obviously-dashboard-related transitive
+# imports (click/rich/pygments/zstandard). All four turned out to come
+# from httpx's OWN bundled CLI module (httpx/_main.py, imported
+# unconditionally by httpx/__init__.py) and its optional brotli/zstd
+# response-decoding support -- not from agents/guardrails at all, and not
+# from anything LangGraph/LangChain-related despite agents/base.py's own
+# make_langgraph_node docstring mentioning langgraph by name (that mention
+# is inside the docstring's own example code, never executed at import
+# time -- agents/base.py's own header comment already documents this).
+
+fastapi>=0.111,<1
+uvicorn[standard]>=0.30,<1
+
+# jsonschema[format] -- not bare `jsonschema` -- so date-time/uuid format
+# assertion (docs/api-contract.md Sec7, which names "dashboard" explicitly
+# as one of the three components that must get this right) has its
+# optional format-checker package (rfc3339-validator) available.
+#
+# KNOWN GAP, checked empirically rather than assumed (see this task's own
+# write-up): even with this extra installed, jsonschema's
+# Draft202012Validator.FORMAT_CHECKER has NO registered checker for
+# 'uri-reference' (used by raw_data_ref/agent_trace_ref/coverage_ref)
+# unless rfc3986-validator specifically is also installed and importable.
+# Confirm what's actually active with:
+#   python3 -c "import jsonschema; print(sorted(jsonschema.Draft202012Validator.FORMAT_CHECKER.checkers))"
+# 'uuid' and 'date-time' -- the two formats this schema uses on its
+# security/correctness-relevant fields (scan_id, timestamps) -- ARE covered
+# without rfc3986-validator.
+jsonschema[format]>=4.18,<5
+
+# Explicit cross-file $ref resolution (dashboard_post.schema.json's
+# "report" property -> evidence_report.schema.json, by relative $id-based
+# URI, not a same-document ref). Already an indirect dependency of
+# jsonschema>=4.18 but listed directly since dashboard/api.py imports
+# Registry/Resource from it by name.
+referencing>=0.30
+
+# dashboard/crypto.py -- Fernet symmetric encryption for vendor API keys
+# stored via dashboard/vendors.py's api_key_source='encrypted' path.
+# Confirmed installed (v47) before this version floor was picked.
+cryptography>=42
+
+# db/repository.py's own dependencies (not re-pinned here, to avoid the two
+# files' version ranges drifting apart -- install db/requirements.txt
+# alongside this file, per the note at the top):
+#   psycopg[binary,pool]>=3.2,<4
+#   jsonschema>=4.18,<5   (already covered above, same range)
+
+# httpx -- NO LONGER test-only (moved out of that section by the same later
+# task that added dashboard/vendor_test.py): fastapi.testclient.TestClient
+# is built on it, as before, but dashboard/vendor_test.py now also uses it
+# directly at runtime (constructing the http_client each
+# OpenAIChatClient/AnthropicChatClient/raw Ollama check uses for
+# POST /config/vendors/{id}/test) -- it is also agents/requirements.txt's
+# own pinned version (httpx==0.28.1), satisfied by this range.
+httpx>=0.27
+
+# -- test-only dependencies below --
+pytest>=7

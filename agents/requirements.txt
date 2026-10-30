@@ -1,0 +1,44 @@
+# agents/requirements.txt -- dependencies for the agent runtime (agents/base.py,
+# agents/llm_client.py, agents/grounding.py, agents/sqli.py, agents/xss.py, agents/rce.py,
+# agents/upload_traversal.py) and its tests.
+#
+# This is a fragment, not the whole project's requirements -- install it on its own
+# (`pip install -r agents/requirements.txt`) if you only need this package, or fold it into a
+# project-wide requirements file later. Versions pinned to what was actually installed and tested
+# against in this environment (2026-10-31).
+
+# HTTP client for both (a) this agent's own proxied calls to the sandbox targets (always routed
+# through the mitmproxy egress bridge, never direct -- see agents/base.py's DEFAULT_PROXY_URL)
+# and (b) talking to the local Ollama server / BYOK cloud providers' plain HTTP APIs in
+# agents/llm_client.py. 0.28.x uses the singular `proxy=` Client kwarg (not the older `proxies={}`
+# dict form) -- agents/base.py's ExploitAgent._default_http_client_factory is written against
+# that shape; re-check it if this pin is ever bumped across a major version.
+httpx==0.28.1
+
+# agents/base.py exposes ExploitAgent via make_langgraph_node() as a plain, duck-typed callable
+# compatible with LangGraph's node convention (Callable[[State], dict]) -- no langgraph import is
+# required inside agents/base.py itself to produce one. This package is still a real, exercised
+# dependency of this component, not a speculative one: agents/tests/test_langgraph_node.py builds
+# and compiles an actual langgraph.graph.StateGraph around that callable to prove the shape is
+# genuinely compatible, not merely documented as such.
+langgraph==1.2.9
+
+# agents.payloads (this project's payload/technique library, built by a different task in this
+# same workflow) and guardrails.* (budgets/llm_routing/prompt_injection) are first-party, in-repo
+# packages -- not installed from PyPI, so not listed here. agents.grounding imports rag.retrieve,
+# whose own rag/requirements.txt (qdrant-client, requests) is this package's transitive
+# dependency; not duplicated here on the theory that whoever installs this package in a full
+# checkout also has rag/'s requirements available, consistent with how db/requirements.txt and
+# rag/requirements.txt already treat cross-package, in-repo imports in this project.
+
+# Deliberately NOT listed: the `ollama`/`openai`/`anthropic` PyPI client packages. This module
+# talks to all three providers (Ollama native API, OpenAI chat/completions, Anthropic Messages)
+# directly over plain HTTP via httpx instead of any provider SDK -- the same convention
+# rag/ingest.py and rag/retrieve.py already use for calling Ollama (plain `requests` calls against
+# its REST API, not the `ollama` package), kept consistent here. This also avoids a hard
+# dependency on a package not already installed/available in this environment at build time (the
+# `ollama` PyPI package was not present here -- see this task's final response).
+
+# -- test-only dependencies below; not needed to import/use this package itself, only to run
+# agents/tests/.
+pytest==9.1.1

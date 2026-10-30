@@ -1,0 +1,134 @@
+# SentinelGate GitHub Action wrapper.
+#
+# Thin wrapper around the `sentinelgate` CLI/Docker image — the same
+# contract any CI system (Jenkins, ArgoCD, ...) uses by just invoking the
+# image directly. This action exists so a GitHub Actions workflow doesn't
+# need to hand-write the `docker run` invocation. All scan configuration
+# comes from these inputs (i.e. from the calling .github/workflows/*.yml
+# file) or from the target config file it points at — never from a UI.
+#
+# See docs/api-contract.md Sec4 for the exit-code contract this action
+# surfaces as `gate_verdict`/`exit_code` outputs, and Sec4.2: a consuming
+# workflow MUST treat "did this step succeed" (exit 0) as the pass
+# condition, never "did it avoid exit 1" — exit 2 (inconclusive) is a
+# distinct failure for a reason, but it still fails the step.
+
+name: "SentinelGate"
+description: "Autonomous multi-agent web-security gate: proves exploitability in a sandbox before a build ships."
+author: "SentinelGate"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  config:
+    description: "Path to a sentinelgate.yml target config (see sentinelgate.yml at the repo root for an example)."
+    required: true
+    default: "sentinelgate.yml"
+  vuln-classes:
+    description: "Comma-separated subset of sqli,xss,rce,upload_traversal to override the config file's list. Leave empty to use the config file's own vuln_classes."
+    required: false
+    default: ""
+  llm-provider:
+    description: "local (default, zero-config Ollama) | openai | anthropic. Overrides the config file's llm.provider."
+    required: false
+    default: ""
+  llm-api-key-env:
+    description: "Name of the secret/env var holding the BYOK key — NEVER the key value itself. Required when llm-provider is openai/anthropic. Set the actual key as a GitHub Actions secret and reference its name here, e.g. SENTINELGATE_OPENAI_API_KEY."
+    required: false
+    default: ""
+  confidence-threshold:
+    description: "Overrides the config file's confidence_threshold (upper bound). Must be >= 0.7 (the guardrail-policy floor) — see guardrails/config.schema.json."
+    required: false
+    default: ""
+  dashboard-report-url:
+    description: "Where to POST the evidence report (see api/dashboard_post.schema.json). Leave empty to skip reporting."
+    required: false
+    default: ""
+  fail-on-inconclusive:
+    description: "Kept for documentation/clarity only — this is NOT actually optional. inconclusive always fails the step (exit 2), per docs/api-contract.md Sec4's fail-closed rule. Setting this to 'false' has no effect and is rejected at the shell-script level below, so a workflow author cannot silently weaken the gate by misreading this input."
+    required: false
+    default: "true"
+
+outputs:
+  gate_verdict:
+    description: "pass | block | inconclusive — see docs/api-contract.md Sec3."
+  evidence_report_path:
+    description: "Local path to the full JSON evidence report (api/evidence_report.schema.json) for this run."
+  exit_code:
+    description: "0 (pass) | 1 (block) | 2 (inconclusive, treat as block)."
+
+runs:
+  using: "composite"
+  steps:
+    - name: Reject a misconfigured fail-on-inconclusive
+      shell: bash
+      run: |
+        if [ "${{ inputs.fail-on-inconclusive }}" = "false" ]; then
+          echo "::error::fail-on-inconclusive=false is not supported — inconclusive is always treated as block (docs/api-contract.md Sec4, fail-closed by design). Remove this input instead of trying to disable it."
+          exit 1
+        fi
+
+    - name: Run SentinelGate scan
+      id: scan
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        ARGS=(scan --config "${{ inputs.config }}" --output-json "$RUNNER_TEMP/sentinelgate-evidence.json")
+
+        if [ -n "${{ inputs.vuln-classes }}" ]; then
+          ARGS+=(--vuln-classes "${{ inputs.vuln-classes }}")
+        fi
+        if [ -n "${{ inputs.llm-provider }}" ]; then
+          ARGS+=(--llm-provider "${{ inputs.llm-provider }}")
+        fi
+        if [ -n "${{ inputs.llm-api-key-env }}" ]; then
+          ARGS+=(--llm-api-key-env "${{ inputs.llm-api-key-env }}")
+        fi
+        if [ -n "${{ inputs.confidence-threshold }}" ]; then
+          ARGS+=(--confidence-threshold "${{ inputs.confidence-threshold }}")
+        fi
+        if [ -n "${{ inputs.dashboard-report-url }}" ]; then
+          ARGS+=(--dashboard-report-url "${{ inputs.dashboard-report-url }}")
+        fi
+
+        # Image tag is a placeholder pending the Dockerfile/CLI packaging
+        # phase of this build — the orchestrator/CLI (cli.py) this image
+        # wraps does not exist on disk yet as of this file's authoring.
+        # Swap this for a pinned digest once that image is published.
+        set +e
+        docker run --rm \
+          --network host \
+          -v "$PWD:/workspace" -w /workspace \
+          -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+          -e "${{ inputs.llm-api-key-env }}" \
+          ghcr.io/sentinelgate/sentinelgate:latest "${ARGS[@]}"
+        EXIT_CODE=$?
+        set -e
+
+        echo "exit_code=${EXIT_CODE}" >> "$GITHUB_OUTPUT"
+        echo "evidence_report_path=$RUNNER_TEMP/sentinelgate-evidence.json" >> "$GITHUB_OUTPUT"
+
+        if [ -f "$RUNNER_TEMP/sentinelgate-evidence.json" ]; then
+          VERDICT=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('gate_verdict','inconclusive'))" "$RUNNER_TEMP/sentinelgate-evidence.json" 2>/dev/null || echo "inconclusive")
+        else
+          VERDICT="inconclusive"
+        fi
+        echo "gate_verdict=${VERDICT}" >> "$GITHUB_OUTPUT"
+
+        # The only exit code that may pass the step is 0. Everything else —
+        # 1, 2, or any other abnormal termination (137 OOM, image failed to
+        # start, etc.) — fails it. Do not special-case any value here.
+        if [ "$EXIT_CODE" -ne 0 ]; then
+          echo "::error::SentinelGate gate_verdict=${VERDICT} (exit ${EXIT_CODE}) — blocking the build. See evidence report at $RUNNER_TEMP/sentinelgate-evidence.json"
+          exit "$EXIT_CODE"
+        fi
+
+    - name: Upload evidence report
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: sentinelgate-evidence
+        path: ${{ steps.scan.outputs.evidence_report_path }}
+        if-no-files-found: ignore

@@ -1,0 +1,808 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinelgate.dev/schemas/evidence_report.schema.json",
+  "title": "SentinelGate Evidence Report",
+  "description": "The evidence report is the single source of truth that every other SentinelGate component (verifier, gate, CLI, dashboard) serializes or deserializes against. It is produced once per scan, win or lose: a sandbox/telemetry failure, timeout, or internal error still yields a report, with gate_verdict=inconclusive and inconclusive_reason set, rather than no report at all. ISOLATION CAVEAT (read before trusting 'sandbox_isolation' or 'telemetry_evidence'): this prototype isolates detonation targets with plain Docker containers only. There is no kernel-level or VM-level sandboxing (no gVisor, no Firecracker, no eBPF/Falco syscall telemetry) anywhere in this report. 'sandbox_isolation.level=container' means container-level isolation exactly as Docker itself provides it, nothing stronger. Consumers MUST NOT read any field in this schema as implying a stronger isolation guarantee than that.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scan_id",
+    "target",
+    "started_at",
+    "finished_at",
+    "vuln_classes_requested",
+    "confidence_threshold_applied",
+    "confidence_review_lower_bound_applied",
+    "findings",
+    "llm",
+    "budget_usage",
+    "sandbox_isolation",
+    "agent_trace_ref",
+    "gate_verdict"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0",
+      "description": "Version of this evidence report schema. Consumers MUST check this before parsing and reject, or explicitly branch on, unknown versions. Bump this (and this file's $id) on any breaking change."
+    },
+    "scan_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Unique identifier of the scan run that produced this report. Matches the scan_id returned by POST /scans and used in GET /scans/{scan_id}."
+    },
+    "target": {
+      "$ref": "#/$defs/Target"
+    },
+    "commit_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "Git commit SHA of the build this scan is gating. Required together with/or instead of image_digest (at least one, enforced below) -- this, not scan_id, is the stable key a later human_review decision and a recheck are bound to (guardrails/POLICY.md Sec6.2.3-4), since POST /scans mints a fresh scan_id on every invocation."
+    },
+    "image_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Content-addressed digest of the built artifact/image this scan is gating. See commit_sha -- at least one of the two must be present so a human_review decision and a recheck have something stable to bind to."
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC timestamp the scan began executing (after being dequeued)."
+    },
+    "finished_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC timestamp the scan reached a terminal state (completed, or failed/aborted). Always set -- this report is only emitted once a run is terminal."
+    },
+    "vuln_classes_requested": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/VulnClass"
+      },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "The vulnerability classes this scan was asked to test (echo of the POST /scans request, or the full default set if none was specified). Every value listed here MUST have at least one corresponding entry in 'findings': a clean result is recorded as a not_exploitable finding, not by silent omission. This is a structural requirement (enforced below): a report missing a finding for a requested class is not a valid evidence report at all. A consumer that encounters one (e.g. a schema validation failure) MUST treat it as: the CLI exits 2; CI treats it as block -- see docs/api-contract.md Sec4."
+    },
+    "confidence_threshold_applied": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "The upper confidence bound (guardrails/POLICY.md's confidence_review_upper_bound) the Verifier applied: at or above this bar, a finding's automatic outcome needs no human review (R1, R4); below it (but at/above confidence_review_lower_bound_applied), the same verdict is still resolved automatically (BLOCK for confirmed_exploitable, INCONCLUSIVE for not_exploitable) but flagged review_status=reviewable (R2, R6) -- either the caller's override from POST /scans (confidence_threshold) or the guardrail-policy default when none was supplied. Applied once, at Finding construction time, NOT again at gate_verdict derivation -- a confirmed_exploitable finding always blocks regardless of its confidence value, by design (see gate_verdict's allOf rule). Recorded here so the Verifier's own decision can be audited/reproduced from this report alone. See docs/api-contract.md Sec3 and guardrails/POLICY.md Sec6.1's R1-R9 table for the exact derivation rule."
+    },
+    "confidence_review_lower_bound_applied": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "The lower confidence bound (guardrails/POLICY.md's confidence_review_lower_bound) the Verifier applied: below this bar, there is too little signal for a human review to usefully add to, so the finding's automatic outcome (BLOCK for confirmed_exploitable, INCONCLUSIVE for not_exploitable) applies with review_status=not_applicable, not reviewable (R3, R7) -- distinct from a true no-signal case, which is its own verdict=inconclusive (R9) and never reaches a confidence comparison at all. Recorded here for the same auditability reason as confidence_threshold_applied."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "minItems": 1,
+      "description": "Always contains at least one entry per class listed in vuln_classes_requested (enforced below) -- including when the run failed before any agent could meaningfully execute. In that case the finding(s) for the affected class(es) carry verdict=inconclusive, confidence 0, and a summary referencing the run-level inconclusive_reason, so every requested class is accounted for explicitly and never silently absent."
+    },
+    "llm": {
+      "$ref": "#/$defs/LlmRun"
+    },
+    "budget_usage": {
+      "$ref": "#/$defs/BudgetUsage"
+    },
+    "sandbox_isolation": {
+      "$ref": "#/$defs/SandboxIsolation"
+    },
+    "agent_trace_ref": {
+      "type": "string",
+      "format": "uri-reference",
+      "description": "Pointer to the full LangGraph run trace (e.g. a Postgres row/run id URI, or an object-store path). The trace itself is intentionally NOT inlined into this report -- it can be large and is a debugging/audit artifact, not evidence a CI consumer needs to parse to gate a build."
+    },
+    "inconclusive_reason": {
+      "$ref": "#/$defs/InconclusiveReason",
+      "description": "Why gate_verdict=inconclusive for this run. Required whenever gate_verdict is inconclusive (enforced below); absent/omitted otherwise."
+    },
+    "gate_verdict": {
+      "$ref": "#/$defs/GateVerdict"
+    }
+  },
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "required": [
+            "commit_sha"
+          ]
+        },
+        {
+          "required": [
+            "image_digest"
+          ]
+        }
+      ],
+      "description": "At least one of commit_sha/image_digest must identify the build this scan gates -- this is the stable key a human_review decision and a recheck are bound to (guardrails/POLICY.md Sec6.2.3-4); scan_id alone is insufficient since POST /scans mints a fresh one every invocation."
+    },
+    {
+      "if": {
+        "properties": {
+          "gate_verdict": {
+            "const": "inconclusive"
+          }
+        },
+        "required": [
+          "gate_verdict"
+        ]
+      },
+      "then": {
+        "required": [
+          "inconclusive_reason"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "gate_verdict": {
+            "const": "pass"
+          }
+        },
+        "required": [
+          "gate_verdict"
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "inconclusive_reason"
+              ]
+            },
+            {
+              "properties": {
+                "findings": {
+                  "contains": {
+                    "properties": {
+                      "verdict": {
+                        "const": "inconclusive"
+                      }
+                    },
+                    "required": [
+                      "verdict"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "findings"
+              ]
+            },
+            {
+              "properties": {
+                "findings": {
+                  "contains": {
+                    "properties": {
+                      "verdict": {
+                        "const": "confirmed_exploitable"
+                      }
+                    },
+                    "required": [
+                      "verdict"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "findings"
+              ]
+            },
+            {
+              "properties": {
+                "findings": {
+                  "contains": {
+                    "properties": {
+                      "review_status": {
+                        "const": "reviewable"
+                      }
+                    },
+                    "required": [
+                      "review_status"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "findings"
+              ]
+            }
+          ]
+        }
+      },
+      "description": "gate_verdict=pass is only valid when none of the four block/inconclusive-dominance conditions from docs/api-contract.md Sec3 and guardrails/POLICY.md Sec6.1 holds: no inconclusive_reason set, no finding has verdict=inconclusive, no finding has verdict=confirmed_exploitable, and -- the R2/R5/R6 case -- no finding has review_status=reviewable. There is deliberately no confidence-based escape hatch for confirmed_exploitable: it always blocks, full stop (R1-R3), because confidence_threshold_applied already gated whether the Verifier was allowed to assign confirmed_exploitable in the first place. The review_status disjunct is what correctly excludes R2 (reviewable BLOCK), R5 (dynamic clean result awaiting mandatory review), and R6 (sub-threshold clean result) from pass, without needing a cross-field confidence comparison here -- by the time review_status=reviewable is set, Sec6.1's table has already decided the automatic outcome is BLOCK or INCONCLUSIVE, never PASS; a reviewable finding resolving to PASS at this layer would mean the Verifier set review_status incorrectly, which is a Verifier bug this check cannot see directly but whose consequence (an invalid report) it still catches. This makes the documented precedence (block, then inconclusive, then pass) a structural, fail-closed property of the report, not just a derivation rule a consumer has to re-implement correctly."
+    },
+    {
+      "if": {
+        "properties": {
+          "gate_verdict": {
+            "const": "block"
+          }
+        },
+        "required": [
+          "gate_verdict"
+        ]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "contains": {
+              "properties": {
+                "verdict": {
+                  "const": "confirmed_exploitable"
+                }
+              },
+              "required": [
+                "verdict"
+              ]
+            }
+          }
+        },
+        "required": [
+          "findings"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "vuln_classes_requested": {
+            "contains": {
+              "const": "sqli"
+            }
+          }
+        },
+        "required": [
+          "vuln_classes_requested"
+        ]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "contains": {
+              "properties": {
+                "vuln_class": {
+                  "const": "sqli"
+                }
+              },
+              "required": [
+                "vuln_class"
+              ]
+            }
+          }
+        },
+        "required": [
+          "findings"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "vuln_classes_requested": {
+            "contains": {
+              "const": "xss"
+            }
+          }
+        },
+        "required": [
+          "vuln_classes_requested"
+        ]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "contains": {
+              "properties": {
+                "vuln_class": {
+                  "const": "xss"
+                }
+              },
+              "required": [
+                "vuln_class"
+              ]
+            }
+          }
+        },
+        "required": [
+          "findings"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "vuln_classes_requested": {
+            "contains": {
+              "const": "rce"
+            }
+          }
+        },
+        "required": [
+          "vuln_classes_requested"
+        ]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "contains": {
+              "properties": {
+                "vuln_class": {
+                  "const": "rce"
+                }
+              },
+              "required": [
+                "vuln_class"
+              ]
+            }
+          }
+        },
+        "required": [
+          "findings"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "vuln_classes_requested": {
+            "contains": {
+              "const": "upload_traversal"
+            }
+          }
+        },
+        "required": [
+          "vuln_classes_requested"
+        ]
+      },
+      "then": {
+        "properties": {
+          "findings": {
+            "contains": {
+              "properties": {
+                "vuln_class": {
+                  "const": "upload_traversal"
+                }
+              },
+              "required": [
+                "vuln_class"
+              ]
+            }
+          }
+        },
+        "required": [
+          "findings"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "VulnClass": {
+      "type": "string",
+      "enum": [
+        "sqli",
+        "xss",
+        "rce",
+        "upload_traversal"
+      ],
+      "description": "Vulnerability class taxonomy covered by this prototype. sqli = SQL injection (CWE-89). xss = cross-site scripting (CWE-79). rce = remote code execution / OS command injection (CWE-78). upload_traversal = unrestricted file upload / path traversal (CWE-434, CWE-22)."
+    },
+    "Verdict": {
+      "type": "string",
+      "enum": [
+        "confirmed_exploitable",
+        "not_exploitable",
+        "inconclusive"
+      ],
+      "description": "Per-finding verdict, decided by the verifier from telemetry, not by agent self-report. confirmed_exploitable requires at least one telemetry_evidence entry AND confidence >= confidence_threshold_applied (both enforced below) -- exploitability is verified, not guessed, and always blocks the gate (see gate_verdict). not_exploitable means the agent attempted exploitation and no telemetry confirmed it. inconclusive covers two distinct cases, both routed to HITL review rather than silently passed: (a) the attempt could not be completed or its telemetry could not be captured/correlated at all, or (b) telemetry evidence exists but the verifier's confidence in it fell below confidence_threshold_applied -- an ambiguous signal is never auto-resolved to not_exploitable or confirmed_exploitable. See the run-level inconclusive_reason for why, when (a) applies."
+    },
+    "GateVerdict": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "block",
+        "inconclusive"
+      ],
+      "description": "Overall CI gate recommendation, derived from findings + confidence_threshold_applied. See docs/api-contract.md for the exact derivation rule and the CLI exit-code mapping (0=pass, 1=block, 2=inconclusive, with 2 required to be treated as block by any CI consumer)."
+    },
+    "InconclusiveReason": {
+      "type": "string",
+      "enum": [
+        "sandbox_failure",
+        "telemetry_failure",
+        "timeout",
+        "budget_exhausted",
+        "internal_error",
+        "coverage_not_proven",
+        "awaiting_human_review",
+        "confidence_below_review_floor"
+      ],
+      "description": "Why gate_verdict=inconclusive, aligned to guardrails/POLICY.md Sec6.1's R1-R9 outcome table. sandbox_failure = the target container(s) failed to start/respond. telemetry_failure = a telemetry collector (mitmproxy/DB-file-log/Playwright) failed or its signal could not be correlated. timeout = max_wall_clock_seconds was exceeded before a verdict was reached. budget_exhausted = max_steps/max_tokens/max_spend_usd was exceeded (circuit breaker tripped). internal_error = any other unhandled failure in the orchestrator/API. coverage_not_proven = R8: a non-confirmed finding's class baseline payload set could not be shown (via the mitmproxy coverage log) to have actually been sent -- a hijacked or silently-failing agent's 'nothing found' is never scored as a clean negative; this is terminal, never reviewable (a human cannot manufacture coverage that was never collected). awaiting_human_review = R5/R6: a finding is held pending a human decision (see Finding.review_status=reviewable and Finding.human_review) -- distinct from coverage_not_proven and from the other, purely-mechanical failure reasons above. confidence_below_review_floor = R7: a non-confirmed finding has proven coverage but confidence below confidence_review_lower_bound_applied -- too little signal for a human review to usefully add to; resolved automatically, never reviewable, distinct from awaiting_human_review (which IS reviewable) and from telemetry_failure (telemetry succeeded here, it was just unconvincing). Every value here maps to CLI exit code 2, which CI consumers MUST treat as block (fail-closed) -- this holds even for awaiting_human_review: the scan exits inconclusive/block immediately and does not wait for the review (guardrails/POLICY.md Sec6.2)."
+    },
+    "LlmProvider": {
+      "type": "string",
+      "enum": [
+        "local",
+        "openai",
+        "anthropic"
+      ],
+      "description": "local = Ollama (Qwen2.5-7B-Instruct by default), zero-config. openai/anthropic = BYOK cloud providers. See LlmConfig.api_key_env in api/openapi.yaml for how the key is supplied -- it is never embedded in any request or response body, including this report, only the provider and model actually used are recorded."
+    },
+    "SandboxIsolationLevel": {
+      "type": "string",
+      "enum": [
+        "container",
+        "none"
+      ],
+      "description": "container = isolated via plain Docker containers only (no gVisor/Firecracker/eBPF -- kernel-level isolation is NOT implemented in this prototype). none = the target was an external HTTP oracle with no isolation claim at all (e.g. a hosted PortSwigger lab reachable only over HTTP, not run in a local container SentinelGate controls). There is deliberately no 'kernel' value: this prototype does not provide kernel/VM-level isolation; a future schema version would add such a value only once that capability actually exists."
+    },
+    "TelemetryEvidenceType": {
+      "type": "string",
+      "enum": [
+        "canary_exfiltrated",
+        "dom_script_executed",
+        "out_of_band_callback",
+        "http_response",
+        "filesystem_write"
+      ],
+      "description": "canary_exfiltrated = a planted nonce (file/DB row/token) was observed leaving the target via the injected payload. dom_script_executed = a headless-browser (Playwright) proof that injected script actually ran in a DOM context. out_of_band_callback = the target made an outbound callback (DNS/HTTP/etc.) to a listener SentinelGate controls, timed to the payload. http_response = an HTTP response pattern (e.g. boolean/error-based signal) correlated with the payload. filesystem_write = a file was written to, or read back from, a location the payload should not have been able to reach (used primarily for rce and upload_traversal findings)."
+    },
+    "Target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "ref"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable target name, e.g. 'OWASP Juice Shop'."
+        },
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to, or identifier of, the sentinelgate.yml-style target definition (Docker Compose spec + app metadata) that was scanned. Same value as the ref supplied in the POST /scans request."
+        }
+      }
+    },
+    "TelemetryEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "timestamp",
+        "raw_data_ref"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/TelemetryEvidenceType"
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC time the telemetry signal was captured."
+        },
+        "raw_data_ref": {
+          "type": "string",
+          "format": "uri-reference",
+          "description": "Pointer to the raw captured artifact (pcap/log line/screenshot/DB row/etc.) in object storage. Raw data is never inlined into the evidence report, both for size and because it may contain attack payload content."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional short human-readable note about this specific signal."
+        }
+      }
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "vuln_class",
+        "verdict",
+        "confidence",
+        "summary",
+        "telemetry_evidence",
+        "agent_type",
+        "review_status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique id of this finding within the scan (e.g. a short uuid). Used to cross-reference the agent_trace, and -- together with the report's commit_sha/image_digest -- as the stable binding key for a human_review decision (guardrails/POLICY.md Sec6.2.4; NOT scan_id, which is minted fresh on every POST /scans call and would make a decision unreachable from a later recheck)."
+        },
+        "vuln_class": {
+          "$ref": "#/$defs/VulnClass"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "The verifier's confidence that the telemetry evidence genuinely demonstrates the stated verdict. This is a verifier-assigned score, not an LLM agent's self-reported confidence. INVARIANTS (not mechanically enforceable in this schema, since the confidence bounds live on the report root, not on Finding -- the Verifier implementation MUST uphold these at construction time; see guardrails/POLICY.md Sec6.1's R1-R9 table, which is the authoritative statement of this branching): verdict=confirmed_exploitable requires telemetry_evidence regardless of confidence (R1-R3; confidence alone never gates whether a confirmed exploit blocks -- see gate_verdict); verdict=not_exploitable additionally requires coverage_ref (R4-R7) or must instead be verdict=inconclusive with inconclusive_reason=coverage_not_proven (R8); review_status=reviewable applies only to confidence in [confidence_review_lower_bound_applied, confidence_threshold_applied) (R2, R6) or to any dynamic-agent not_exploitable finding regardless of confidence (R5); confidence below confidence_review_lower_bound_applied is never reviewable (R3, R7) -- too little signal for a human to usefully add to."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One-line human-readable description of what was tested and found, suitable for a CI log line or a dashboard list view."
+        },
+        "affected_endpoint": {
+          "type": "string",
+          "description": "Optional method + path (or full URL) of the request/flow that produced this finding, e.g. 'POST /rest/products/search'."
+        },
+        "telemetry_evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TelemetryEvidence"
+          },
+          "description": "Captured telemetry supporting this finding's verdict. Required to contain at least one entry when verdict=confirmed_exploitable (enforced below) -- 'verified via telemetry, not a guess' is enforced structurally here, not just claimed in prose."
+        },
+        "agent_type": {
+          "type": "string",
+          "enum": [
+            "static",
+            "dynamic"
+          ],
+          "description": "static = one of the four design-reviewed specialist agents (sqli/xss/rce/upload_traversal). dynamic = spawned at scan time, grounded only on a newly-disclosed CVE/advisory, with none of the static agents' design review (risk_table.md row 8). Drives guardrails/POLICY.md Sec6.4's mandatory-HITL rule (R5 below) and, when dynamic, should be paired with source_cve/ingestion_timestamp for audit."
+        },
+        "review_status": {
+          "type": "string",
+          "enum": [
+            "not_applicable",
+            "reviewable"
+          ],
+          "description": "Set per guardrails/POLICY.md Sec6.1's outcome table -- 'reviewable' applies to exactly R2, R5, and R6 (a sub-threshold-but-not-too-low confirmed finding; a fully-confident, fully-covered dynamic-agent clean result awaiting its mandatory review; or a sub-threshold-but-not-too-low clean result). Every other row (R1, R3, R4, R7, R8, R9) is not_applicable. This is independent of verdict and of gate_verdict: a reviewable finding already has its automatic BLOCK or INCONCLUSIVE outcome applied immediately (the scan does not wait on a human) -- review_status only flags that a human_review decision may later be recorded against it."
+        },
+        "coverage_ref": {
+          "type": "string",
+          "format": "uri-reference",
+          "description": "Pointer to the mitmproxy coverage-log slice proving this vuln class's baseline payload set was actually sent (guardrails/POLICY.md Sec0/Sec2.5). Required when verdict=not_exploitable (enforced below) -- this is what stops a prompt-injection-distracted or silently-failing agent's 'nothing found' from being scored as a clean negative with no proof it ever looked. Not required for confirmed_exploitable (telemetry_evidence already implies at least one payload had an effect) or inconclusive (no claim is being made that needs coverage backing)."
+        },
+        "source_cve": {
+          "type": "string",
+          "description": "Only meaningful when agent_type=dynamic: the CVE/advisory identifier this agent was grounded on at scan time (risk_table.md row 8). Omitted for static agents."
+        },
+        "ingestion_timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Only meaningful when agent_type=dynamic: when the source_cve advisory was ingested into the RAG context for this scan, for provenance audit (risk_table.md rows 7-8). Omitted for static agents."
+        },
+        "human_review": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reviewer_identity",
+            "decision",
+            "recorded_at"
+          ],
+          "properties": {
+            "reviewer_identity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision": {
+              "type": "string",
+              "enum": [
+                "confirm_exploitable",
+                "confirm_not_exploitable"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Required when decision=confirm_not_exploitable (enforced below) -- this is the only decision that can turn a BLOCK/INCONCLUSIVE outcome into PASS, so it is the only one that needs justification (guardrails/POLICY.md Sec6.2.5). Optional, and typically omitted, for confirm_exploitable."
+            },
+            "recorded_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "decision": {
+                    "const": "confirm_not_exploitable"
+                  }
+                },
+                "required": [
+                  "decision"
+                ]
+              },
+              "then": {
+                "required": [
+                  "reason"
+                ]
+              }
+            }
+          ],
+          "description": "Present only once a human has recorded a decision for this finding (guardrails/POLICY.md Sec6.2) -- absent on first emission of every reviewable finding. Binding key for this decision is (report.commit_sha|report.image_digest, Finding.id), never scan_id. A decision is terminal (Sec6.1 step 4): it is not re-evaluated against confidence on a later recheck, it replaces the effective verdict outright."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "verdict": {
+                "const": "confirmed_exploitable"
+              }
+            },
+            "required": [
+              "verdict"
+            ]
+          },
+          "then": {
+            "properties": {
+              "telemetry_evidence": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "telemetry_evidence"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "verdict": {
+                "const": "not_exploitable"
+              }
+            },
+            "required": [
+              "verdict"
+            ]
+          },
+          "then": {
+            "required": [
+              "coverage_ref"
+            ]
+          },
+          "description": "R4-R7: a not_exploitable finding always carries coverage_ref. A non-confirmed finding with no coverage proof must instead be verdict=inconclusive (R8, inconclusive_reason=coverage_not_proven) -- there is deliberately no way to express 'clean, but we can't prove we looked' as verdict=not_exploitable."
+        },
+        {
+          "if": {
+            "properties": {
+              "agent_type": {
+                "const": "dynamic"
+              },
+              "verdict": {
+                "const": "not_exploitable"
+              }
+            },
+            "required": [
+              "agent_type",
+              "verdict"
+            ]
+          },
+          "then": {
+            "properties": {
+              "review_status": {
+                "const": "reviewable"
+              }
+            },
+            "required": [
+              "review_status"
+            ]
+          },
+          "description": "R5: any dynamic-agent clean result is reviewable, unconditionally -- guardrails/POLICY.md Sec6.4's mandatory-HITL rule. This is the one branch of Sec6.1's table that is fully self-contained within a single Finding (agent_type, verdict, review_status are all Finding fields), so it is enforced structurally here rather than left to prose alone."
+        }
+      ]
+    },
+    "LlmRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model"
+      ],
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/LlmProvider"
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact model name/tag used (e.g. 'qwen2.5:7b-instruct', 'gpt-4.1'). Never includes API key material -- only the key's env-var name ever appears in the scan request, and it is not repeated here."
+        },
+        "llm_routing_used": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "raw_content_provider",
+            "cloud_opt_in_scope"
+          ],
+          "properties": {
+            "raw_content_provider": {
+              "$ref": "#/$defs/LlmProvider",
+              "description": "Which provider actually received raw/hostile content (target HTTP bodies, raw RAG-retrieved documents) for this scan -- guardrails/POLICY.md Sec5.2's tier-2 question. 'local' whenever cloud opt-in for raw content was not both enabled and acknowledged, regardless of what the planning tier used."
+            },
+            "cloud_opt_in_scope": {
+              "type": "string",
+              "enum": [
+                "planning_only",
+                "planning_and_raw_content"
+              ],
+              "description": "Which routing tier was actually active (guardrails/POLICY.md Sec5.2). 'planning_only' is the ceiling unless both the general cloud opt-in and the separate raw-content acknowledgment were set."
+            },
+            "acknowledged_at": {
+              "type": "string",
+              "format": "date-time",
+              "description": "Timestamp the raw_content_tradeoff_acknowledged flag was set, when cloud_opt_in_scope=planning_and_raw_content. Omitted when scope=planning_only (nothing was acknowledged because nothing needed to be)."
+            }
+          },
+          "description": "Audit record of which LLM-routing tier actually ran (guardrails/POLICY.md Sec5.3) -- so a later audit of this report can see exactly which routing tier was active, not just infer it from LlmConfig's request-time intent."
+        }
+      }
+    },
+    "BudgetUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "steps_used",
+        "tokens_used",
+        "wall_clock_seconds_used",
+        "spend_usd_used"
+      ],
+      "properties": {
+        "steps_used": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total LangGraph orchestrator steps consumed across all agents."
+        },
+        "tokens_used": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total LLM tokens (prompt + completion, all agents combined) consumed."
+        },
+        "wall_clock_seconds_used": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Real-world duration of the scan, in seconds, from started_at to finished_at."
+        },
+        "spend_usd_used": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Estimated LLM spend in USD. Always 0 when llm.provider=local."
+        }
+      }
+    },
+    "SandboxIsolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "mechanism"
+      ],
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/SandboxIsolationLevel"
+        },
+        "mechanism": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Short free-text description of the actual isolation mechanism used, e.g. 'docker (bridge network, default seccomp profile, no gVisor/Firecracker)'."
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Container/image names involved in detonation, e.g. ['bkimminich/juice-shop:latest']. Empty or omitted when level=none."
+        }
+      }
+    }
+  }
+}

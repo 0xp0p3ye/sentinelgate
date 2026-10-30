@@ -1,0 +1,129 @@
+# SentinelGate local dev/prototype stack.
+#
+# Scope: infrastructure services only (sandbox targets, RAG/state store,
+# the mitmproxy egress bridge). The orchestrator/API/CLI runs natively on
+# the host during development (`uvicorn api.main:app`), not in this file --
+# it needs native Ollama (Metal/GPU acceleration; containerizing Ollama on
+# macOS loses that, per mlops-engineer's guidance) and is far easier to
+# iterate on without a rebuild-the-image loop. A Dockerfile packaging the
+# orchestrator+CLI into a distributable image is a separate, later
+# artifact (what the GitHub Action / other CI systems actually run), not
+# this file's job.
+#
+# Bring up: `docker compose up -d`
+# Ollama (native, not here): `ollama pull qwen2.5:7b-instruct && ollama pull nomic-embed-text`
+
+include:
+  - sandbox/juice-shop/docker-compose.fragment.yml
+  - sandbox/dvwa/docker-compose.fragment.yml
+
+services:
+  # --- RAG vector store --------------------------------------------------
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    container_name: sentinelgate-qdrant
+    restart: unless-stopped
+    networks:
+      - core
+    ports:
+      - "127.0.0.1:6333:6333" # REST -- host-native orchestrator connects here
+      - "127.0.0.1:6334:6334" # gRPC
+    volumes:
+      - qdrant-data:/qdrant/storage
+    mem_limit: 768m
+    cpus: 1.0
+
+  # --- Durable state: scan/evidence records, human_review decisions ------
+  postgres:
+    image: postgres:16-alpine
+    container_name: sentinelgate-postgres
+    restart: unless-stopped
+    networks:
+      - core
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sentinelgate}
+      POSTGRES_USER: ${POSTGRES_USER:-sentinelgate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentinelgate-dev-only}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sentinelgate}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 512m
+    cpus: 0.5
+
+  # --- Job queue: scan requests, budget/circuit-breaker bookkeeping -------
+  redis:
+    image: redis:7-alpine
+    container_name: sentinelgate-redis
+    restart: unless-stopped
+    networks:
+      - core
+    ports:
+      - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # No persistence needed -- this is a job queue, not a durable store;
+    # Postgres is the durable store (see guardrails/POLICY.md Sec4.3(g),
+    # docs/api-contract.md Sec3a's resolution).
+    mem_limit: 256m
+    cpus: 0.25
+
+  # --- The sole dual-homed bridge into the sandbox networks ---------------
+  # Joined to BOTH internal-only sandbox networks (so it can reach the
+  # targets) AND `core` (so the host-native orchestrator can reach IT, via
+  # the published port below). This is the "mitmproxy as sole egress
+  # bridge" design from sandbox/README.md and sandbox/ISOLATION.md -- the
+  # orchestrator's agents never connect to juice-shop/dvwa directly; they
+  # always go through this proxy, which is what makes allowlist
+  # enforcement and the DVWA security-level cookie pin (sandbox/dvwa's own
+  # fragment comment) possible at all.
+  mitmproxy:
+    build:
+      context: ./telemetry/mitmproxy
+    container_name: sentinelgate-mitmproxy
+    restart: unless-stopped
+    networks:
+      - core
+      - sandbox-juice
+      - sandbox-dvwa
+    environment:
+      # Pinned by the mitmproxy addon on every DVWA request regardless of
+      # what cookie the incoming request carried -- the DVWA fragment's own
+      # DEFAULT_SECURITY_LEVEL env var is NOT a reliable control on its own
+      # (a `security` cookie overrides it unconditionally), so this is the
+      # actual enforcement point for the evaluation's low-vs-impossible
+      # pairs. Found missing during docker-expert's live verification of
+      # telemetry/mitmproxy -- without this, DVWA_SECURITY_LEVEL=impossible
+      # never reaches the proxy's cookie pin.
+      SENTINELGATE_DVWA_SECURITY_LEVEL: "${DVWA_SECURITY_LEVEL:-low}"
+    ports:
+      - "127.0.0.1:8080:8080" # HTTP(S) proxy port -- orchestrator's HTTP client points here
+      - "127.0.0.1:8081:8081" # mitmproxy web UI / flow API, for the Verifier's telemetry reads
+    volumes:
+      - mitmproxy-flows:/flows
+    mem_limit: 256m
+    cpus: 0.5
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  core:
+    name: sentinelgate-core
+    # NOT internal -- the host-native orchestrator must reach Qdrant/
+    # Postgres/Redis/mitmproxy on this network via published ports. This is
+    # a different trust boundary from sandbox-juice/sandbox-dvwa (which
+    # stay internal: true) -- see guardrails/POLICY.md Sec3.3 and
+    # risk_table.md row 2 for why those two must never share a network with
+    # this one or each other.
+
+volumes:
+  qdrant-data:
+    name: sentinelgate-qdrant-data
+  postgres-data:
+    name: sentinelgate-postgres-data
+  mitmproxy-flows:
+    name: sentinelgate-mitmproxy-flows

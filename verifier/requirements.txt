@@ -1,0 +1,54 @@
+# verifier/requirements.txt -- dependencies for the Verifier (verifier/flow_log.py,
+# verifier/canary.py, verifier/playwright_check.py, verifier/verify.py) and its tests.
+#
+# This is a fragment, not the whole project's requirements -- install it on its own
+# (`pip install -r verifier/requirements.txt`) if you only need this package. Versions pinned
+# to what was actually installed and tested against in this environment (2026-10-31).
+#
+# First-party, in-repo packages this module imports (agents.base, agents.payloads,
+# guardrails.outcome, telemetry.mitmproxy.addons.policy_core) are not installed from PyPI, so
+# not listed here -- not duplicated on the theory that whoever installs this package in a full
+# checkout also has those packages' own requirements available, consistent with how every
+# other package in this repo treats cross-package in-repo imports (see e.g.
+# agents/requirements.txt's own note making the same point about agents.payloads/guardrails.*).
+# Transitively, agents.base needs httpx (see agents/requirements.txt); not re-pinned here.
+
+# verifier/playwright_check.py imports `playwright` ONLY inside a try/except, deferred until
+# check_dom_script_executed() is actually called -- importing verifier.playwright_check (or
+# verifier.verify, which imports it) never requires playwright to be installed at all. Listed
+# here as an OPTIONAL capability, not a hard dependency: this module degrades to
+# status="unavailable" (never raises) if playwright is missing OR if it is installed but its
+# browser binaries have not been downloaded via `playwright install` -- confirmed to be
+# exactly this environment's state as of 2026-10-31 (the pip package imports fine; launching
+# chromium fails with "Executable doesn't exist ... Please run ... playwright install"). This
+# task deliberately did not run `playwright install` (no instruction/need to actually drive a
+# browser for this task; the degrade path is what is exercised and tested instead).
+playwright==1.60.0
+
+# -- test-only dependencies below; not needed to import/use this package itself, only to run
+# verifier/tests/. Uses jsonschema's `format-nongpl` extra, not `format` -- see the GPL-vs-MIT
+# note below.
+pytest==9.1.1
+jsonschema[format-nongpl]==4.26.0
+pyyaml==6.0.3
+referencing==0.37.0
+
+# GAP FOUND WHILE BUILDING THIS TEST SUITE, flagged for the other packages that share this
+# pattern (tests/unit/test_api_contract.py, guardrails/tests/test_config_loader.py,
+# guardrails/tests/test_outcome.py): this environment's actually-installed `jsonschema`
+# (4.26.0, matching guardrails/requirements.txt's `jsonschema[format]>=4.19,<5`) did NOT, by
+# itself, make `Draft202012Validator.FORMAT_CHECKER` actually reject an invalid
+# `format: uri-reference` string (e.g. one containing a raw space) -- confirmed empirically,
+# not assumed: `'uri-reference' in FORMAT_CHECKER.checkers` was `False` until a per-format
+# validator package was installed separately. Passing `format_checker=...`
+# (docs/api-contract.md Sec7's own instruction) is necessary but NOT sufficient on its own for
+# this specific format; the per-format validator library also has to actually be present.
+#
+# `rfc3987` (pulled in by `jsonschema[format]`) closes this gap but is GPL-3.0-or-later --
+# checked directly via its own PyPI metadata (`License :: OSI Approved :: GNU General Public
+# License v3 or later (GPLv3+)`), not assumed, after an initial pass at this file pinned it
+# without checking. `jsonschema`'s `format-nongpl` extra uses `rfc3986-validator` (MIT) instead
+# and was confirmed, empirically, to close the exact same gap identically (same
+# accept/reject behavior for both a valid and an invalid uri-reference) -- pinned below
+# instead, not `jsonschema[format]`'s own GPL dependency.
+rfc3986-validator==0.1.1

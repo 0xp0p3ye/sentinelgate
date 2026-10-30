@@ -1,0 +1,23 @@
+# db/requirements.txt -- dependencies for db/repository.py (and its tests).
+#
+# This is a fragment, not the whole project's requirements -- install it on
+# its own (`pip install -r db/requirements.txt`) if you only need this
+# module, or fold it into a project-wide requirements file later.
+
+# psycopg v3, async. [binary] avoids needing a local libpq build toolchain;
+# [pool] pulls in psycopg_pool for AsyncConnectionPool (db.repository.open_pool).
+psycopg[binary,pool]>=3.2,<4
+
+# db.repository.validate_evidence_report validates every report against
+# api/evidence_report.schema.json (Draft 2020-12) before it's written to
+# the durable store.
+jsonschema>=4.18,<5
+
+# -- test-only dependencies below; not needed to import/use db.repository
+# itself, only to run db/tests/test_repository.py. Kept in this same file
+# since this module has no separate project-wide dev-requirements file yet.
+
+# db/tests/test_repository.py's syntax-level check parses db/schema.sql
+# against the real Postgres grammar (not a lenient approximation).
+pglast>=6,<9
+pytest>=7

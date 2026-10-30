@@ -1,0 +1,644 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: SentinelGate API
+  version: "0.1.0"
+  description: |
+    Backend API for SentinelGate: a Trivy-style CLI/Docker CI gate that scans a
+    config-defined target (a Docker Compose spec + app metadata) for SQLi, XSS,
+    RCE/command-injection, and file-upload/path-traversal vulnerabilities using
+    LLM-driven agents, detonates candidate payloads in a sandboxed replica, and
+    verifies real exploitability from telemetry before emitting a pass/block
+    verdict and an evidence report.
+
+    This document is the **Phase 0 frozen contract**: every other SentinelGate
+    component (orchestrator, agents, verifier, dashboard, CLI) is built against
+    it. It covers exactly three endpoints, and intentionally nothing else -- see
+    "Deliberately out of scope" below and `docs/api-contract.md` for the reasoning.
+
+    The response body of `GET /scans/{scan_id}/evidence` is defined by
+    `evidence_report.schema.json`, which this document references by `$ref`
+    rather than redeclaring, so the two files cannot drift apart. The contract
+    for what the CLI separately POSTs to the reporting-only dashboard service is
+    `dashboard_post.schema.json` -- not part of this API, since the dashboard is
+    the server for that call, not this backend.
+
+    ### Authentication
+    None in this version. This API is invoked by the SentinelGate CLI/Docker
+    image, normally against `localhost` for the lifetime of one scan, not
+    exposed as a shared multi-tenant service. Adding auth (e.g. for a shared
+    deployment) is explicitly deferred -- flagged as a note, not built -- see
+    `docs/api-contract.md`.
+
+    ### Deliberately out of scope for this version
+    - Any authentication/API-key/session scheme for calling this API itself
+      (distinct from the BYOK *LLM provider* key referenced in `LlmConfig`,
+      which this API does cover).
+    - Rate limiting (429 / `X-RateLimit-*` headers).
+    - An `Idempotency-Key` mechanism for `POST /scans`.
+    - A `GET /scans` list/history endpoint -- scan history is a dashboard
+      concern (it receives evidence via POST and stores its own history); this
+      backend is not queried for history.
+    - HATEOAS beyond the single `evidence_url` convenience link.
+  contact:
+    name: SentinelGate maintainers
+tags:
+  - name: Scans
+    description: Trigger scans and retrieve their status and evidence.
+servers:
+  - url: http://localhost:8000
+    description: >-
+      Local SentinelGate API, started by the CLI/Docker image for the
+      duration of a scan (the default and, for this version, only deployment
+      shape).
+paths:
+  /scans:
+    post:
+      operationId: createScan
+      tags: [Scans]
+      summary: Trigger a new scan.
+      description: >-
+        Queues a scan against the given target definition. Returns
+        immediately with status=queued; poll `GET /scans/{scan_id}` for
+        progress and `GET /scans/{scan_id}/evidence` for the full report
+        once terminal.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScanCreateRequest'
+            examples:
+              default_all_classes_local_llm:
+                summary: Scan all four vulnerability classes with the local LLM provider.
+                value:
+                  target:
+                    ref: "./targets/juice-shop.sentinelgate.yml"
+                  dashboard_report_url: "https://dashboard.example.internal/reports"
+              subset_with_byok_openai:
+                summary: Scan only SQLi/XSS using a BYOK OpenAI key referenced by env var.
+                value:
+                  target:
+                    ref: "./targets/dvwa.sentinelgate.yml"
+                    name: "DVWA (staging config)"
+                  vuln_classes: [sqli, xss]
+                  llm:
+                    provider: openai
+                    api_key_env: "SENTINELGATE_OPENAI_API_KEY"
+                    model: "gpt-4.1"
+                  budget:
+                    max_steps: 60
+                    max_tokens: 400000
+                    max_wall_clock_seconds: 900
+                    max_spend_usd: 2.5
+                  confidence_threshold: 0.8
+      responses:
+        '201':
+          description: Scan accepted and queued.
+          headers:
+            Location:
+              description: URL of the created scan, i.e. `/scans/{scan_id}`.
+              schema:
+                type: string
+                format: uri-reference
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanStatus'
+        '404':
+          $ref: '#/components/responses/TargetNotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /scans/{scan_id}:
+    get:
+      operationId: getScanStatus
+      tags: [Scans]
+      summary: Get scan status (and verdict, once available).
+      description: >-
+        Lightweight poll target: status, timestamps, and -- once the scan is
+        terminal -- `gate_verdict` and a link to the full evidence report.
+        Does not itself return findings or telemetry; use
+        `GET /scans/{scan_id}/evidence` for those.
+      parameters:
+        - $ref: '#/components/parameters/ScanId'
+      responses:
+        '200':
+          description: Current scan status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanStatus'
+        '404':
+          $ref: '#/components/responses/ScanNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /scans/{scan_id}/evidence:
+    get:
+      operationId: getScanEvidence
+      tags: [Scans]
+      summary: Get the full evidence report for a scan.
+      description: >-
+        Returns the complete evidence report once the scan is terminal. While
+        the scan is still queued/running, returns `202` with `Retry-After`
+        instead of a partial report -- an evidence report is only ever emitted
+        whole, never incrementally.
+      parameters:
+        - $ref: '#/components/parameters/ScanId'
+      responses:
+        '200':
+          description: >-
+            The full evidence report, conforming to
+            `evidence_report.schema.json`.
+          content:
+            application/json:
+              schema:
+                $ref: './evidence_report.schema.json'
+        '202':
+          description: Scan is not terminal yet; evidence is not available.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EvidenceNotReady'
+        '404':
+          $ref: '#/components/responses/ScanNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  parameters:
+    ScanId:
+      name: scan_id
+      in: path
+      required: true
+      description: Scan identifier returned by `POST /scans`.
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    RetryAfter:
+      description: Suggested number of seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    TargetNotFound:
+      description: >-
+        `target.ref` does not resolve to a known target definition.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            default:
+              value:
+                code: target_not_found
+                message: "No target definition found for ref './targets/missing.sentinelgate.yml'."
+    ScanNotFound:
+      description: No scan exists with the given scan_id.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            default:
+              value:
+                code: scan_not_found
+                message: "No scan found with id '9f3b1e2a-6b7b-4a9a-8b0a-5e2f1a6b2c3d'."
+    ValidationError:
+      description: >-
+        The request body failed schema/semantic validation (e.g. unknown
+        enum value, out-of-range budget, missing `api_key_env` for a
+        non-local LLM provider).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            default:
+              value:
+                code: validation_error
+                message: "Request failed validation."
+                details:
+                  - "llm.api_key_env is required when llm.provider is not 'local'."
+    ServiceUnavailable:
+      description: >-
+        The backend cannot accept a new scan right now (e.g. the job queue is
+        full or unreachable). CI consumers should treat this the same as any
+        non-zero exit: block, do not retry into a silent pass.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            default:
+              value:
+                code: queue_unavailable
+                message: "Scan queue is unavailable; try again later."
+    InternalError:
+      description: Unexpected server error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            default:
+              value:
+                code: internal_error
+                message: "An unexpected error occurred."
+
+  schemas:
+    VulnClass:
+      $ref: './evidence_report.schema.json#/$defs/VulnClass'
+
+    LlmProvider:
+      $ref: './evidence_report.schema.json#/$defs/LlmProvider'
+
+    GateVerdict:
+      $ref: './evidence_report.schema.json#/$defs/GateVerdict'
+
+    ScanState:
+      type: string
+      enum: [queued, running, completed, failed]
+      description: >-
+        Lifecycle state of a scan. completed/failed are terminal and both
+        carry a final gate_verdict (failed always carries
+        gate_verdict=inconclusive -- see the ScanStatus invariant below).
+
+    TargetSelector:
+      type: object
+      additionalProperties: false
+      required: [ref]
+      properties:
+        ref:
+          type: string
+          minLength: 1
+          description: >-
+            Path to, or identifier of, a sentinelgate.yml-style target
+            definition (Docker Compose spec + app metadata) to scan.
+            Resolved by the backend: may be a filesystem path (local/CI run)
+            or a pre-registered target id.
+        name:
+          type: string
+          description: >-
+            Optional human-readable override of the target's display name
+            for reporting. If omitted, the name declared inside the target
+            definition file is used.
+
+    LlmConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        provider:
+          $ref: '#/components/schemas/LlmProvider'
+          default: local
+        api_key_env:
+          type: string
+          pattern: '^[A-Z_][A-Z0-9_]*$'
+          description: >-
+            Name of the environment variable (typically set via a CI secret)
+            that holds the BYOK API key for the selected cloud provider. The
+            key VALUE is never sent in this request, never stored by this
+            API, and never echoed in any response or evidence report --
+            only this variable name is, and it is resolved server-side at
+            scan time. Required when provider is not "local". The pattern
+            constraint exists specifically so a pasted raw key (e.g.
+            "sk-...") fails validation instead of being accepted here.
+        model:
+          type: string
+          description: >-
+            Optional explicit model name/tag override (e.g.
+            "qwen2.5:7b-instruct", "gpt-4.1", "claude-sonnet-4-5"). If
+            omitted, the provider's configured default model is used.
+        base_url:
+          type: string
+          format: uri
+          description: >-
+            Optional override for an OpenAI/Anthropic-*compatible* endpoint
+            (e.g. a self-hosted proxy). Rarely needed.
+        scope:
+          type: string
+          enum: [planning_only, planning_and_raw_content]
+          default: planning_only
+          description: >-
+            Which routing tier a non-local provider may receive
+            (guardrails/POLICY.md Sec5.2). planning_only (tier 1): only
+            locally-extracted, redacted, structured fields (status codes,
+            boolean confirmation flags, agent names, elapsed time) --
+            never raw response bodies. planning_and_raw_content (tier 2):
+            additionally allows raw target HTTP response bodies and raw
+            RAG-retrieved documents to route to this provider, and
+            requires raw_content_tradeoff_acknowledged=true. Ignored when
+            provider=local (everything already stays on-box). The actual
+            tier used for this run is recorded in the evidence report as
+            LlmRun.llm_routing_used.
+        raw_content_tradeoff_acknowledged:
+          type: boolean
+          default: false
+          description: >-
+            Must be true when scope=planning_and_raw_content (enforced
+            below) -- the explicit, separate acknowledgment that raw
+            target responses/payloads and retrieved RAG documents will be
+            sent to the named external provider (guardrails/POLICY.md
+            Sec5.2-5.3). A single cloud opt-in is deliberately not enough
+            to also authorize this, most sensitive, data path.
+      allOf:
+        - if:
+            properties:
+              provider:
+                not:
+                  const: local
+            required: [provider]
+          then:
+            required: [api_key_env]
+        - if:
+            properties:
+              scope:
+                const: planning_and_raw_content
+            required: [scope]
+          then:
+            properties:
+              raw_content_tradeoff_acknowledged:
+                const: true
+            required: [raw_content_tradeoff_acknowledged]
+      description: >-
+        Omitting this object entirely selects the local provider (Ollama,
+        Qwen2.5-7B-Instruct), which needs no key.
+
+    Budget:
+      type: object
+      additionalProperties: false
+      properties:
+        max_steps:
+          type: integer
+          minimum: 1
+          maximum: 200
+          description: >-
+            Maximum LangGraph orchestrator steps, across all agents, before
+            the circuit breaker trips. The maximum (200) is the image-level
+            ceiling (guardrails/config.schema.json budgets.max_steps_per_scan)
+            -- a value above it is rejected with 422, never silently clamped
+            (guardrails/POLICY.md Sec2.2's three-layer precedence: image
+            ceiling >= guardrail-policy config >= this per-request value).
+        max_tokens:
+          type: integer
+          minimum: 1
+          maximum: 800000
+          description: >-
+            Maximum total LLM tokens (prompt + completion, all agents
+            combined) for the run. Maximum (800000) is the image-level
+            ceiling; see max_steps for the rejection-not-clamping rule.
+        max_wall_clock_seconds:
+          type: integer
+          minimum: 1
+          maximum: 7200
+          description: >-
+            Maximum real-world duration of the scan, in seconds. Maximum
+            (7200) is the image-level ceiling; see max_steps for the
+            rejection-not-clamping rule.
+        max_spend_usd:
+          type: number
+          minimum: 0
+          description: >-
+            Maximum estimated LLM spend in USD for the run. Only meaningful
+            for metered cloud BYOK providers; ignored when provider=local.
+            No fixed image-level ceiling (depends on the operator's own
+            pricing config in guardrails/config.schema.json
+            llm_routing.cloud_opt_in.pricing_usd_per_million) -- the
+            guardrail-policy value is still an upper bound on this
+            per-request override at runtime, just not one this schema can
+            express statically.
+      description: >-
+        All fields optional; any field left unset falls back to a default
+        owned by the guardrail policy (guardrails/config.schema.json
+        budgets). Where a maximum is given above, it is the image-level
+        ceiling from that same file -- a request exceeding it MUST be
+        rejected (422), never silently honored or clamped
+        (guardrails/POLICY.md Sec2.2/4.3(d)). Exceeding any budget at
+        runtime trips the circuit breaker and the scan ends with
+        gate_verdict=inconclusive (inconclusive_reason=budget_exhausted),
+        which a CI consumer MUST treat as block -- see docs/api-contract.md.
+
+    ScanCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [target]
+      properties:
+        target:
+          $ref: '#/components/schemas/TargetSelector'
+        commit_sha:
+          type: string
+          pattern: '^[0-9a-f]{7,40}$'
+          description: >-
+            Git commit SHA of the build being gated. If omitted, the CLI
+            auto-populates this from the CI environment (e.g. GITHUB_SHA)
+            when run as a pipeline step. At least one of commit_sha/
+            image_digest must end up in the evidence report (enforced
+            there) -- this, not scan_id, is what a later human_review
+            decision and a recheck bind to (guardrails/POLICY.md
+            Sec6.2.3-4). Supplying neither on a run where the CI
+            environment also can't supply one is an internal_error.
+        image_digest:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          description: >-
+            Content-addressed digest of the built artifact/image being
+            gated. See commit_sha.
+        vuln_classes:
+          type: array
+          items:
+            $ref: '#/components/schemas/VulnClass'
+          uniqueItems: true
+          minItems: 1
+          default: [sqli, xss, rce, upload_traversal]
+          description: >-
+            Subset of vulnerability classes to run. Defaults to all four
+            when omitted.
+        llm:
+          $ref: '#/components/schemas/LlmConfig'
+        budget:
+          $ref: '#/components/schemas/Budget'
+        confidence_threshold:
+          type: number
+          minimum: 0.7
+          maximum: 1
+          default: 0.7
+          description: >-
+            The upper confidence bound (guardrails/POLICY.md's
+            confidence_review_upper_bound) -- see evidence_report.schema.json
+            confidence_threshold_applied and guardrails/POLICY.md Sec6.1's
+            R1-R9 table for the exact branching this drives. This threshold
+            is applied once, at Finding-construction time -- NOT re-checked
+            at gate_verdict derivation, so once a finding is
+            confirmed_exploitable it always makes gate_verdict=block, with
+            no confidence-based escape hatch (see docs/api-contract.md
+            Sec3, "Where confidence actually applies"). The schema minimum
+            (0.7) is the guardrail-policy's current image-level floor
+            (guardrails/config.schema.json hitl.confidence_review_upper_bound)
+            -- raising this value is the stricter direction and always
+            allowed; a request may not lower it below the policy floor, so
+            this static minimum enforces today's floor, but MUST be kept in
+            sync with that file's minimum if the floor is ever raised
+            (static enforcement here cannot see a runtime-raised floor --
+            see docs/api-contract.md Sec7's implementation notes). The
+            value actually used is always recorded in the evidence report
+            as confidence_threshold_applied.
+        confidence_review_floor:
+          type: number
+          exclusiveMinimum: 0
+          maximum: 1
+          default: 0.05
+          description: >-
+            The lower confidence bound (guardrails/POLICY.md's
+            confidence_review_lower_bound) -- below this bar there is too
+            little signal for a human review to usefully add to (R3, R7 in
+            guardrails/POLICY.md Sec6.1's table); the finding's automatic
+            BLOCK/INCONCLUSIVE outcome still applies, just never flagged
+            reviewable. Unlike confidence_threshold, this field has no
+            fixed schema-level floor (guardrails/config.schema.json leaves
+            it a free (0, 1] value too, with 0.05 only as a default, not a
+            hard minimum) -- raising it is still the stricter direction
+            (fewer weak findings offered for review); the guardrail-policy
+            loader, not this static schema, is responsible for rejecting a
+            request that sets it below the currently-configured policy
+            value (same three-layer precedence as the Budget fields,
+            guardrails/POLICY.md Sec2.2). The value actually used is
+            recorded in the evidence report as
+            confidence_review_lower_bound_applied. Distinct from a true
+            no-signal case, which is its own Finding.verdict=inconclusive
+            and never reaches this comparison at all.
+        dashboard_report_url:
+          type: string
+          format: uri
+          description: >-
+            Optional URL to POST the evidence report plus routing metadata
+            to (see dashboard_post.schema.json) once the scan reaches a
+            terminal state. If omitted, no POST is attempted. Delivery is
+            best-effort: a failed POST does not change the scan's
+            gate_verdict or the CLI's exit code.
+
+    ScanStatus:
+      type: object
+      additionalProperties: false
+      required: [scan_id, status, target, vuln_classes, created_at]
+      properties:
+        scan_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/ScanState'
+        gate_verdict:
+          oneOf:
+            - $ref: '#/components/schemas/GateVerdict'
+            - type: "null"
+          description: >-
+            Set once status is completed or failed; null while
+            queued/running.
+        target:
+          $ref: '#/components/schemas/TargetSelector'
+        vuln_classes:
+          type: array
+          items:
+            $ref: '#/components/schemas/VulnClass'
+          description: The vulnerability classes this scan was/is running (echo of the request).
+        error:
+          oneOf:
+            - $ref: '#/components/schemas/Error'
+            - type: "null"
+          description: Populated when status=failed; null otherwise.
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        finished_at:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        evidence_url:
+          oneOf:
+            - type: string
+              format: uri-reference
+            - type: "null"
+          description: >-
+            Link to `GET /scans/{scan_id}/evidence`. Null until the evidence
+            report is ready (status is completed or failed).
+      allOf:
+        - if:
+            properties:
+              status:
+                const: failed
+            required: [status]
+          then:
+            properties:
+              gate_verdict:
+                const: inconclusive
+            required: [gate_verdict]
+        - if:
+            properties:
+              status:
+                enum: [completed, failed]
+            required: [status]
+          then:
+            properties:
+              gate_verdict:
+                $ref: '#/components/schemas/GateVerdict'
+              evidence_url:
+                type: string
+                format: uri-reference
+            required: [gate_verdict, evidence_url]
+      description: >-
+        Two invariants. First: status=failed always carries
+        gate_verdict=inconclusive, never null -- a system-level failure is
+        reported as inconclusive, not left unspecified, so a CI consumer
+        that only reads gate_verdict (and never checks status) still fails
+        closed. Second: once status is completed or failed (i.e. terminal),
+        both gate_verdict and evidence_url MUST be non-null -- a terminal
+        scan with no verdict or no evidence link is not a valid
+        ScanStatus.
+
+    EvidenceNotReady:
+      type: object
+      additionalProperties: false
+      required: [scan_id, status]
+      properties:
+        scan_id:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/ScanState'
+        message:
+          type: string
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: >-
+            Short machine-readable error code, e.g. target_not_found,
+            scan_not_found, validation_error, queue_unavailable,
+            internal_error.
+        message:
+          type: string
+        details:
+          type: array
+          items:
+            type: string
+          description: Optional human-readable detail strings (e.g. per-field validation failures).
