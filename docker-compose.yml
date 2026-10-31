@@ -104,7 +104,71 @@ services:
       - "127.0.0.1:8080:8080" # HTTP(S) proxy port -- orchestrator's HTTP client points here
       - "127.0.0.1:8081:8081" # mitmproxy web UI / flow API, for the Verifier's telemetry reads
     volumes:
-      - mitmproxy-flows:/flows
+      # Host BIND mount, not a named volume -- deliberately, and unlike the two sandbox-target
+      # fragments' own "named volume, not a bind mount" stance (see their comments). That stance
+      # exists because juice-shop/dvwa are the attacked apps -- a bind mount there would hand a
+      # successful RCE/upload payload a real host filesystem path. This container is the
+      # opposite case: it is the trusted egress bridge, nothing an agent ever gets code
+      # execution inside, and the whole point of this mount is that verifier/flow_log.py
+      # (host-native, per this file's header comment) and orchestrator/graph.py's
+      # ``run_scan(flows_root=...)`` need to read these exact bytes directly off the host
+      # filesystem -- a named volume's storage lives inside the Docker VM, not at any host path
+      # a host-native process can open. What lands under here is validated/bounded, not
+      # attacker-controlled structure: the JSONL filename is either a ``^[A-Za-z0-9_-]{1,128}$``
+      # scan_id (telemetry/mitmproxy/addons/sentinelgate_policy.py validates via
+      # policy_core.safe_scan_id_for_filename) or the fixed ``_unscoped.jsonl``; body filenames
+      # are mitmproxy's own UUID flow.id. Body CONTENTS are attacker-influenced request/response
+      # bytes, but they are written as opaque ``bodies/<uuid>-{req,resp}.bin`` and never executed
+      # or interpreted by anything that reads this directory (verifier/flow_log.py's
+      # ``read_body_text`` only ever decodes them as text for display/matching).
+      #
+      # ./.sentinelgate/flows is relative to THIS file's directory (repo root) -- gitignored
+      # (see .gitignore), created on first bring-up if missing. On Linux, Docker auto-creates a
+      # missing bind-mount source as root:root mode 0755, which the addon's unprivileged
+      # ``mitmproxy`` user (uid 1000 -- see Dockerfile) then CANNOT write under -- "other" only
+      # gets r-x on a root:root 0755 dir, and a plain host-side `mkdir -p` by some OTHER non-root
+      # uid (e.g. 1001, GitHub-hosted-runner-style) does not fix this either, for the identical
+      # reason (uid 1000 is still just "other"). Unlike a named volume's first-mount "copy-up",
+      # which copies the image's /flows ownership along with its content, a bind mount copies up
+      # NOTHING -- see Dockerfile's own comment on that distinction. On Linux (a CI runner, a
+      # Linux dev host), run, before the first `docker compose up`:
+      #   mkdir -p .sentinelgate/flows && sudo chown 1000:1000 .sentinelgate/flows
+      # (`sudo chown`, not a wider `chmod`, so this stays non-world-writable; files written
+      # inside still come out host-readable at the normal 644 default). If `sudo` genuinely isn't
+      # available (a locked-down CI runner), `chmod 777 .sentinelgate/flows` works too, without
+      # root, at the cost of making the directory world-writable -- acceptable here only because
+      # it holds nothing but this project's own disposable sandbox-target telemetry (see
+      # FLOW_LOG_FORMAT.md's "No redaction" section's identical reasoning), never anything from a
+      # real deployment.
+      #
+      # CONFIRMED LIVE what happens if this step is skipped and the addon can't write /flows:
+      # mitmweb's own script-load wraps addon construction, logs the full traceback
+      # (`PermissionError: [Errno 13] Permission denied: '/flows/bodies'`, from this addon's own
+      # `__init__`), and then EXITS THE WHOLE CONTAINER (exit code 1) rather than falling back to
+      # proxying with no policy addon loaded -- reproduced directly against this image with
+      # `--mount type=tmpfs,destination=/flows,tmpfs-mode=0755` (0755 so the mount itself, not
+      # Docker's copy-up, is what's unwritable) forcing exactly this failure. This fails CLOSED,
+      # not open: a subsequent proxied request got connection-refused, never a silent pass-
+      # through. Under `restart: unless-stopped` this becomes a visible crash-restart loop, not a
+      # silent policy bypass -- the failure mode this change could have introduced (and did not).
+      #
+      # Separately confirmed on this project's actual dev host (Docker Desktop on macOS, NOT
+      # Linux): neither a pre-created plain `mkdir -p` (default perms, no chown/chmod) NOR
+      # letting Docker auto-create the directory fresh on first `up` (no pre-create step at all)
+      # ever hit this failure -- Docker Desktop's bind-mount layer does not enforce host-uid-
+      # must-match-container-uid the way a bare-metal Linux bind mount does. The `sudo chown`
+      # step above is therefore a Linux/CI-only requirement, not something this project's own
+      # dev workflow needs -- but get it right anyway for whichever Linux box runs this next.
+      #
+      # A host-native orchestrator (api/main.py, cli.py) must export
+      # SENTINELGATE_FLOWS_ROOT as the ABSOLUTE path to this same directory before it starts --
+      # api/main.py reads that env var raw (``os.environ.get("SENTINELGATE_FLOWS_ROOT")``) with
+      # no relative-to-repo-root resolution of its own, so a relative value only resolves
+      # correctly if the orchestrator process's cwd happens to already be this repo root. e.g.:
+      #   export SENTINELGATE_FLOWS_ROOT="$(pwd)/.sentinelgate/flows"
+      # run from this repo's root. See README.md's "Running the full stack" section for the
+      # full bring-up sequence this pairs with.
+      - ./.sentinelgate/flows:/flows
     mem_limit: 256m
     cpus: 0.5
     security_opt:
@@ -125,5 +189,9 @@ volumes:
     name: sentinelgate-qdrant-data
   postgres-data:
     name: sentinelgate-postgres-data
-  mitmproxy-flows:
-    name: sentinelgate-mitmproxy-flows
+  # mitmproxy's /flows is now a host BIND mount (./.sentinelgate/flows, see the mitmproxy
+  # service's own `volumes:` comment above), not a named volume -- so there is deliberately no
+  # top-level named-volume entry for it here anymore. The old `sentinelgate-mitmproxy-flows`
+  # named volume (if it still exists on this host from before this change) is now orphaned and
+  # unused; `docker volume rm sentinelgate-mitmproxy-flows` to reclaim it, or leave it -- Compose
+  # will not touch a named volume it no longer references.

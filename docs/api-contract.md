@@ -116,7 +116,17 @@ than redeclaring it, so the two cannot drift apart.
 - **`llm.llm_routing_used`** (on `LlmRun`, optional) — audit record of which
   BYOK routing tier actually handled raw/hostile content for this scan
   (`guardrails/POLICY.md` §5.2–5.3), independent of what `LlmConfig` in the
-  request merely requested.
+  request merely requested. Its `acknowledged_at` is **required** (schema
+  `allOf`) whenever `cloud_opt_in_scope=planning_and_raw_content`, and is
+  the exact value the request's own `LlmConfig.raw_content_tradeoff_
+  acknowledged_at` carried — itself required (schema `allOf`, same
+  required-together pattern) whenever `LlmConfig.raw_content_tradeoff_
+  acknowledged=true`. Neither this API nor the orchestrator ever
+  synthesizes this timestamp from request-receipt or report-build time;
+  `guardrails.llm_routing.route_content` refuses to invent one. See
+  `cli.py`'s own `build_scan_request`/disclosure-banner code for where the
+  real acknowledgment moment is actually produced for a config-file-driven
+  opt-in that doesn't already carry its own timestamp.
 
 ## 3. Gate-verdict derivation
 

@@ -52,20 +52,33 @@ that manages API keys):
     and any other third-party vendor key name are deliberately NOT denied,
     since referencing exactly those is this whole feature's legitimate
     use case.
-    **This denylist narrows the blast radius, it does NOT close the
-    path.** It protects only THIS dashboard's own secrets; an admin-token
-    holder can still name e.g. `AWS_SECRET_ACCESS_KEY`, `GITHUB_TOKEN`,
-    `OPENAI_API_KEY`, or even one of the legitimate `GROQ_API_*` vars
-    itself, point `base_url` at a server they control, and exfiltrate
-    whatever that variable holds in this process's environment. The
-    admin bearer token is therefore equivalent, in practice, to read
-    access on every environment variable this process can see that is
-    NOT on the denylist above -- a real residual risk this module does
-    not fully close, flagged here and in this task's own final write-up/
-    to-do.md rather than silently left implied-fixed. A genuine fix would
-    be a configured ALLOWlist of permitted env var names/prefixes (e.g. a
-    `DASHBOARD_VENDOR_ENV_VAR_ALLOWLIST` env var), which this task does
-    not build.
+    **This denylist narrows the blast radius, it does NOT by itself close
+    the path.** It protects only THIS dashboard's own secrets; without
+    more, an admin-token holder could still name e.g.
+    `AWS_SECRET_ACCESS_KEY`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, or even one
+    of the legitimate `GROQ_API_*` vars itself, point `base_url` at a
+    server they control, and exfiltrate whatever that variable holds in
+    this process's environment.
+
+    CLOSED (2026-10-31) via an opt-in ALLOWlist, exactly the fix this
+    module's own prior write-up named as the real one:
+    `DASHBOARD_VENDOR_ENV_VAR_ALLOWLIST`, a comma-separated list of the
+    ONLY `api_key_env_var` names an operator permits (e.g.
+    `GROQ_API_1,GROQ_API_2,GROQ_API_3,NVIDIA_NIM_API_KEY`). Deliberately
+    opt-in, not on-by-default, for backward compatibility with this
+    module's own already-written tests and this prototype's own ease-of-
+    demo default (adding a vendor must keep working with zero extra setup
+    for a reviewer who never heard of this env var) -- but once an
+    operator sets it (to ANYTHING, including an empty string), this
+    module switches from "deny a short list, allow everything else" to
+    "allow only this list," and the denylist above still applies
+    independently and first, so a misconfigured allowlist that happens to
+    include e.g. `DASHBOARD_ADMIN_TOKEN` is still refused. Unset (the
+    out-of-the-box default) keeps today's original, broader behavior --
+    a real residual risk in that default mode, same as before, but now an
+    operator who wants "best standard" has a one-line way to actually
+    close it rather than just a note saying so. Set this for the real
+    validation run queued after this build.
 
 Validation lives here, mirroring db/schema.sql's llm_vendors CHECK
 constraints ONE-FOR-ONE (see that table's own comment for why each rule
@@ -81,6 +94,7 @@ Run: python3 -m pytest dashboard/tests/test_vendors.py -v
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from collections.abc import Mapping
@@ -105,6 +119,28 @@ _ENV_VAR_NAME_PATTERN = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 # api_key_env_var reference, while GROQ_API_1/2/3-style names are not.
 _FORBIDDEN_ENV_VAR_EXACT = frozenset({"DASHBOARD_ADMIN_TOKEN", "DASHBOARD_ENCRYPTION_KEY"})
 _FORBIDDEN_ENV_VAR_PREFIXES: tuple[str, ...] = ("POSTGRES_",)
+
+#: Opt-in operator allowlist -- see this module's docstring, SECURITY
+#: section, for why this is opt-in rather than on by default.
+_ALLOWLIST_ENV_VAR = "DASHBOARD_VENDOR_ENV_VAR_ALLOWLIST"
+
+
+def _resolve_allowlist() -> Optional[frozenset[str]]:
+    """None when `DASHBOARD_VENDOR_ENV_VAR_ALLOWLIST` is unset at all --
+    the caller must then skip allowlist enforcement entirely (today's
+    original, broader behavior). A real frozenset (possibly empty, if the
+    operator set the var to `""` -- a deliberate full lockdown, not a
+    no-op) once it is set to anything, including an empty string. Read
+    fresh on every call, deliberately, not cached at import time -- this
+    project's own tests set/unset environment variables per-test (see
+    test_vendors.py), and a module-level cache would silently freeze the
+    FIRST test's value for every test that ran after it in the same
+    process.
+    """
+    raw = os.environ.get(_ALLOWLIST_ENV_VAR)
+    if raw is None:
+        return None
+    return frozenset(name.strip() for name in raw.split(",") if name.strip())
 
 _UPDATABLE_FIELDS: tuple[str, ...] = (
     "vendor_label",
@@ -171,6 +207,9 @@ def _validate_env_var_name(name: str) -> None:
             f"api_key_env_var {name!r} is not a valid environment variable name "
             "(expected ^[A-Z_][A-Z0-9_]*$)"
         )
+    # The denylist always applies, independently of and before the
+    # allowlist below -- a misconfigured allowlist that happens to
+    # include one of this dashboard's own secrets must still be refused.
     if name in _FORBIDDEN_ENV_VAR_EXACT or any(
         name.startswith(prefix) for prefix in _FORBIDDEN_ENV_VAR_PREFIXES
     ):
@@ -178,6 +217,13 @@ def _validate_env_var_name(name: str) -> None:
             f"api_key_env_var {name!r} refers to one of this dashboard's own "
             "control-plane secrets, not a third-party LLM vendor key, and is "
             "refused -- see dashboard/vendors.py's module docstring"
+        )
+    allowlist = _resolve_allowlist()
+    if allowlist is not None and name not in allowlist:
+        raise VendorValidationError(
+            f"api_key_env_var {name!r} is not in {_ALLOWLIST_ENV_VAR}'s configured "
+            "allowlist -- an operator has opted into allowlist enforcement, so only "
+            "names explicitly listed there may be referenced"
         )
 
 

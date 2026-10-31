@@ -33,7 +33,15 @@
   "llm_routing": {
     "default_provider": "local",
     "cloud_opt_in": {
-      "enabled": false
+      "enabled": true,
+      "provider": "openai",
+      "api_key_env": "SENTINELGATE_OPENAI_API_KEY",
+      "scope": "planning_and_raw_content",
+      "raw_content_tradeoff_acknowledged": true,
+      "pricing_usd_per_million": {
+        "input": 0.0,
+        "output": 0.0
+      }
     }
   },
   "hitl": {

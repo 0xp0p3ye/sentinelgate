@@ -548,9 +548,97 @@ def test_scan_create_raw_content_tier_requires_acknowledgment():
                 "api_key_env": "SENTINELGATE_OPENAI_API_KEY",
                 "scope": "planning_and_raw_content",
                 "raw_content_tradeoff_acknowledged": True,
+                "raw_content_tradeoff_acknowledged_at": "2026-10-31T00:00:00Z",
             },
         }
     )
+
+
+def test_scan_create_raw_content_ack_requires_a_companion_timestamp():
+    """raw_content_tradeoff_acknowledged=true has no companion timestamp field in the request
+    on its own (api/openapi.yaml LlmConfig) -- the new, required-together rule this task closes,
+    mirroring the existing scope->raw_content_tradeoff_acknowledged allOf pattern one link
+    further down the same chain. Deliberately exercised with scope OMITTED (defaults to
+    planning_only) to prove this rule fires on raw_content_tradeoff_acknowledged alone, not only
+    when scope=planning_and_raw_content also holds -- the two allOf conditionals are independent.
+    """
+    assert_invalid(
+        {
+            "target": {"ref": "./targets/dvwa.sentinelgate.yml"},
+            "llm": {
+                "provider": "openai",
+                "api_key_env": "SENTINELGATE_OPENAI_API_KEY",
+                "raw_content_tradeoff_acknowledged": True,
+            },
+        },
+        validator=scan_create_validator,
+    )
+    scan_create_validator.validate(
+        {
+            "target": {"ref": "./targets/dvwa.sentinelgate.yml"},
+            "llm": {
+                "provider": "openai",
+                "api_key_env": "SENTINELGATE_OPENAI_API_KEY",
+                "raw_content_tradeoff_acknowledged": True,
+                "raw_content_tradeoff_acknowledged_at": "2026-10-31T00:00:00Z",
+            },
+        }
+    )
+
+
+def test_scan_create_raw_content_ack_timestamp_must_be_a_real_date_time():
+    """Format assertion (docs/api-contract.md Sec7's "enable format assertion explicitly") is
+    active on this validator chain too, not just on the evidence-report side -- a malformed
+    raw_content_tradeoff_acknowledged_at must fail, not silently pass through as an opaque
+    string.
+    """
+    assert_invalid(
+        {
+            "target": {"ref": "./targets/dvwa.sentinelgate.yml"},
+            "llm": {
+                "provider": "openai",
+                "api_key_env": "SENTINELGATE_OPENAI_API_KEY",
+                "raw_content_tradeoff_acknowledged": True,
+                "raw_content_tradeoff_acknowledged_at": "yesterday",
+            },
+        },
+        validator=scan_create_validator,
+    )
+
+
+def test_llm_routing_used_raw_content_scope_requires_acknowledged_at():
+    """The report-side mirror of the above: api/evidence_report.schema.json's LlmRun.
+    llm_routing_used.acknowledged_at was previously documented ("wants the timestamp the flag
+    was actually set") but never schema-enforced -- a report could claim
+    cloud_opt_in_scope=planning_and_raw_content with no acknowledged_at at all and still
+    validate. Now required whenever cloud_opt_in_scope=planning_and_raw_content, exactly like
+    LlmConfig's own raw_content_tradeoff_acknowledged->raw_content_tradeoff_acknowledged_at rule
+    above (same chain, report side).
+    """
+    good = json.loads(json.dumps(block_report))
+    good["llm"] = {
+        "provider": "openai",
+        "model": "gpt-4.1",
+        "llm_routing_used": {
+            "raw_content_provider": "openai",
+            "cloud_opt_in_scope": "planning_and_raw_content",
+            "acknowledged_at": "2026-10-30T09:55:00Z",
+        },
+    }
+    evidence_validator.validate(good)
+
+    bad = json.loads(json.dumps(good))
+    del bad["llm"]["llm_routing_used"]["acknowledged_at"]
+    assert_invalid(bad)
+
+    # planning_only never needed an acknowledgment in the first place -- still valid without one.
+    local_only = json.loads(json.dumps(pass_report))
+    local_only["llm"] = {
+        "provider": "local",
+        "model": "qwen2.5:7b-instruct",
+        "llm_routing_used": {"raw_content_provider": "local", "cloud_opt_in_scope": "planning_only"},
+    }
+    evidence_validator.validate(local_only)
 
 
 def test_scan_create_confidence_threshold_floor_is_0_7():

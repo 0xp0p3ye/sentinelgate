@@ -87,10 +87,24 @@ services:
       # run. Canaries must be planted by actually exercising the target
       # (the attack itself plants them) and read back before the next
       # restart, not pre-seeded.
-    environment: {}
-    # No application env vars set deliberately — this image needs none for
-    # the attack classes in scope. If a later phase needs a specific
-    # config/<profile>.yml overlay, wire NODE_ENV here then.
+    environment:
+      NODE_ENV: unsafe
+    # RESOLVED 2026-10-31 (was `environment: {}`, with a comment claiming
+    # this image needs no env vars for the attack classes in scope — that
+    # claim was wrong, found and live-verified by a later evaluation task,
+    # not assumed): Juice Shop's config system (node-config) selects
+    # config/<NODE_ENV>.yml as an overlay on config/default.yml.
+    # challenges.safetyMode defaults to 'auto', which resolves to
+    # "disabled" for any challenge tagged `disabledEnv: [Docker, ...]"
+    # whenever it detects it's running inside a container — confirmed live
+    # (two of this project's own in-scope XSS challenges, tested with the
+    # exact official payload, were silently sanitized and stayed
+    # unsolved). `NODE_ENV=unsafe` loads Juice Shop's own shipped
+    # config/unsafe.yml profile, which sets `challenges.safetyMode:
+    # disabled` — the project's own documented convention for exactly
+    # this CTF/demo/evaluation use case, not a SentinelGate-specific
+    # hack. Confirmed this does not affect which image/code runs (same
+    # tag, same build) — only this runtime config overlay.
 
     # --- Resource limits -------------------------------------------------
     # Sized for a 16GB Apple Silicon host that is also running Ollama,

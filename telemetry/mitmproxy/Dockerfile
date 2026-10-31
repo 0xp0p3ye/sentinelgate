@@ -59,19 +59,34 @@ ENV SENTINELGATE_ALLOWLIST_PATH=/config/allowlist.json \
     SENTINELGATE_FLOW_LOG_DIR=/flows \
     PYTHONUNBUFFERED=1
 
-# /flows is where docker-compose.yml's `mitmproxy-flows` named volume
-# mounts. Docker only copies a brand-new named volume's content AND
-# OWNERSHIP from whatever the image already has at that path on the FIRST
-# mount. The base image's own docker-entrypoint.sh (read directly from the
-# pulled 12.3.1 image, not assumed) starts as root ONLY long enough to
-# `usermod` its baked-in `mitmproxy` user's uid/gid to match whatever owns
-# /home/mitmproxy/.mitmproxy, then ALWAYS execs the real mitmweb/mitmdump/
-# mitmproxy process via `gosu mitmproxy` -- i.e. the proxy process itself
-# never runs as root, regardless of anything set in this file. If /flows
-# weren't pre-created with that same non-root ownership here, the first-
-# ever mount of the still-empty named volume would copy up as root:root,
-# and the already-unprivileged mitmweb process would then fail every write
-# to its own flow log.
+# /flows is where docker-compose.yml's `mitmproxy` service now bind-mounts a HOST directory
+# (./.sentinelgate/flows -- see that file's own comment on the mitmproxy `volumes:` entry; this
+# used to be a plain named volume, `mitmproxy-flows`, before a host-native orchestrator needed a
+# real host path to read it from). The copy-up reasoning below is still correct and still worth
+# keeping -- it is exactly why this RUN line exists -- but it only actually APPLIES to a named
+# volume's first mount. A bind mount does not copy up anything from the image at all; it masks
+# this directory (ownership/mode included) with whatever already exists at the host source path,
+# full stop. Confirmed empirically on this project's actual dev host (Docker Desktop on macOS):
+# both a plainly `mkdir -p`'d host directory (default perms, owned by the host user, no explicit
+# chown/chmod) AND letting Docker auto-create it fresh on first `up` (no pre-create step at all)
+# were still writable by this image's unprivileged `mitmproxy` user (uid 1000) once bind-mounted
+# -- Docker Desktop's bind-mount layer does not enforce strict host-uid-must-match-container-uid
+# semantics the way a bare-metal Linux bind mount would. On Linux (a CI runner, a Linux dev
+# host), that strict enforcement DOES apply: a plain `mkdir -p` by ANY non-uid-1000 host user
+# (root included -- Docker's own auto-create is root:root mode 0755) leaves uid 1000 with only
+# `r-x` ("other"), not write access, on this directory -- confirmed live what that actually does
+# to this image: mitmweb logs the addon's real `PermissionError: ... '/flows/bodies'` traceback
+# from this exact `__init__` codepath and then EXITS THE CONTAINER (exit 1) rather than falling
+# back to proxying with the addon unloaded -- FAILS CLOSED, not open (a subsequent proxied
+# request got connection-refused, confirmed via a throwaway
+# `--mount type=tmpfs,destination=/flows,tmpfs-mode=0755` run of this image). Run, on the HOST,
+# before `docker compose up` there:
+#   mkdir -p .sentinelgate/flows && sudo chown 1000:1000 .sentinelgate/flows
+# (README.md's "Running the full stack" section says the same, including the no-`sudo` fallback).
+# This RUN line is harmless but inert against a bind mount either way; it is kept because
+# reverting to a named volume (for a fully-containerized deployment with no host-native reader,
+# say) should not also require
+# re-adding it.
 RUN mkdir -p /flows/bodies && chown -R mitmproxy:mitmproxy /flows
 
 EXPOSE 8080 8081

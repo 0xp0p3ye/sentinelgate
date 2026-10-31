@@ -1,0 +1,72 @@
+# .dockerignore -- build context for the repo-root Dockerfile (the `sentinelgate` CLI/
+# orchestrator image action.yml's `docker run` step invokes). Keeps the context small/fast
+# to send to the Docker daemon and keeps things this image's own COPY lines never reference
+# out of the image entirely, rather than relying on COPY alone to skip them.
+
+# VCS / editor / OS noise -- never needed inside the image.
+.git/
+.github/
+.gitignore
+.DS_Store
+
+# Python build/test artifacts -- regenerated at runtime if ever needed; never copied in.
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.ruff_cache/
+.venv/
+venv/
+
+# Secrets -- NEVER let this reach an image layer. `.env` is already gitignored; this is the
+# separate, independent guarantee that `COPY . .`-style context collection can't bake it in
+# either (this Dockerfile does not use `COPY . .` precisely to avoid needing to trust this
+# file alone, but belt-and-suspenders).
+.env
+.env.*
+*.override.yml
+*.override.yaml
+docker-compose.override.yml
+docker-compose.override.yaml
+
+# Owned by a separate, concurrently-running task as of this Dockerfile's authoring -- not
+# read, not copied, not touched.
+dashboard/
+
+# db/repository.py and db/schema.sql are explicitly out of this task's scope to touch, AND
+# empirically unreached by `cli.py scan`'s own real import graph (confirmed by grepping every
+# import across api/, orchestrator/, agents/, guardrails/, rag/, verifier/, telemetry/ --
+# see this task's final report). Only db/requirements.txt is still COPYed (this task's brief:
+# "installs all of them" -- every component's requirements.txt, db/ included) and is
+# re-included below after the broader exclusion.
+db/
+!db/requirements.txt
+
+# Not part of cli.py's own runtime import graph; irrelevant to this image. `**/tests/`
+# (double-star prefix), not a bare `tests/` -- a bare pattern only matches a directory
+# literally at the build-context root; confirmed empirically that a bare `tests/` here let
+# every nested `agents/tests/`, `api/tests/`, `orchestrator/tests/`, etc. straight through
+# into the built image (`find /app -name tests -type d` listed all of them) before this was
+# caught and fixed.
+sandbox/
+docs/
+evaluation/
+llm/
+**/tests/
+telemetry/mitmproxy/tests/
+telemetry/mitmproxy/Dockerfile
+telemetry/mitmproxy/FLOW_LOG_FORMAT.md
+telemetry/mitmproxy/example-allowlist.json
+telemetry/mitmproxy/.dockerignore
+
+# Generated-at-runtime artifact directory (orchestrator/report_builder.py's own trace-dir
+# default) -- never something to bake into an image layer, same reasoning as .gitignore's
+# own entry for it.
+agent_traces/
+
+# Node/frontend tooling -- never relevant to this Python image even where present.
+node_modules/
+dist/
+build/
+
+*.log
+*.sqlite3

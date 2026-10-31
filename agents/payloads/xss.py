@@ -229,3 +229,58 @@ PAYLOADS: list[PayloadTemplate] = [
         notes="Low security only -- medium/high require a CSRF user_token this template does not supply.",
     ),
 ]
+    # ------------------------------------------------------------------
+    # Juice-Shop-challenge-mapping findings (2026-10-31) -- documentation
+    # only, NO new templates added below. See evaluation/scorer.py's
+    # module docstring for the full write-up (every claim here was
+    # verified against the real juice-shop/juice-shop source at tag
+    # v20.3.0 and/or live against the running pinned container). The
+    # official literal XSS payload Juice Shop's own real checks below
+    # scan for, verbatim, is:
+    #   literal payload: <iframe src="javascript:alert(`xss`)">
+    #
+    # - juiceshop_dom_xss_search_nested_tag_evasion's own notes above
+    #   claim it solves Juice Shop's 'Client-side XSS Protection'
+    #   challenge (persistedXssUserChallenge). CONFIRMED WRONG (flagged
+    #   here, not silently fixed): that challenge's real check
+    #   (models/user.ts) is on the user's email field during
+    #   registration/update, requiring the literal payload above as a
+    #   substring -- an entirely different endpoint/field/payload
+    #   shape, with no nested-tag evasion involved. No template in
+    #   this file targets that real mechanism.
+    # - juiceshop_stored_xss_feedback_nested_tag_evasion targets the
+    #   right endpoint for persistedXssFeedbackChallenge
+    #   (models/feedback.ts's comment field), but that challenge's
+    #   real check also requires the literal payload above as a
+    #   substring, which this template's nested-tag-evasion payload
+    #   does not contain.
+    # - juiceshop_dom_xss_search_iframe_javascript_uri and
+    #   juiceshop_dom_xss_search_nested_tag_evasion both target the
+    #   right endpoint for localXssChallenge, but that challenge's
+    #   real check (confirmed from
+    #   frontend/src/app/search-result/search-result.component.ts +
+    #   lib/startup/registerWebsocketEvents.ts) is a websocket event
+    #   the Angular frontend emits on every search, requiring the raw
+    #   query string to contain the literal payload above -- not this
+    #   library's canary-customized DOM-marker variant, and not
+    #   observable via a plain HTTP response at all (needs a real
+    #   browser/socket.io client).
+    # - httpHeaderXssChallenge's real mechanism (GET /rest/saveLoginIp,
+    #   True-Client-IP header, exact strict-equality match against the
+    #   literal payload above) was precisely confirmed from
+    #   routes/saveLoginIp.ts and live-tested by hand this session --
+    #   but deliberately NOT added as a template here: this project's
+    #   current sandbox/juice-shop/docker-compose.fragment.yml leaves
+    #   challenges.safetyMode at its 'auto' default, which Juice
+    #   Shop's own lib/utils.ts disables in Docker for every 'Danger
+    #   Zone' challenge including this one (confirmed live: the
+    #   literal header value came back sanitized to an empty string).
+    #   A template would be inert in this environment as currently
+    #   deployed; see evaluation/scorer.py for the exact request
+    #   shape, ready to add back once that gap is fixed elsewhere.
+    # - restfulXssChallenge, usernameXssChallenge, reflectedXssChallenge,
+    #   and videoXssChallenge have no template in this file at all
+    #   (the first three need a correct-but-currently-gated or multi-
+    #   step mechanism; videoXssChallenge may have no live HTTP write
+    #   surface in this version at all -- see evaluation/scorer.py for
+    #   each).

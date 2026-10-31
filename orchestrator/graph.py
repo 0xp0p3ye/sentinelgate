@@ -75,6 +75,21 @@ class's own node via a single conditional edge that returns the LIST of node nam
 concurrently via LangGraph's own internal thread pool. ``orchestrator/tests/test_graph.py``
 proves this empirically with a ``threading.Barrier``, not just by inspection of this comment.
 
+DOM-EVIDENCE WIRING (``dom_checker``, added so a real scan actually calls
+``verifier.playwright_check`` -- see ``orchestrator/dom_verification.py`` for the real
+implementation): every requested vuln-class node has its own edge straight to
+``verify_and_aggregate`` -- the SAME fan-in join already described above -- so that node is
+already, today, the one point in this graph guaranteed to run only once EVERY requested class's
+own ``ExploitAgent.run()`` call (phase 1 AND phase 2 both) has fully finished. ``_run_dom_checker``
+is called from inside ``_verify_and_aggregate_node``, at exactly that join, rather than via a new
+graph node/edge of its own -- no topology change needed. ``state["dom_checker"]`` is ``None`` by
+default (every hand-built ``initial_state`` dict in ``orchestrator/tests/test_graph.py``'s own
+end-to-end LangGraph tests, and every call to :func:`run_scan` that does not pass
+``dom_checker=``, never sets this key at all) -- so this is a strict, additive no-op unless a
+caller opts in, preserving every pre-existing test's own documented "no real Playwright/network
+involved" guarantee exactly; ``api/main.py`` is the one real caller that opts in by default (see
+that module's own docstring).
+
 Run: python3 -m pytest orchestrator/tests/test_graph.py -v
 """
 from __future__ import annotations
@@ -131,6 +146,12 @@ class ScanGraphState(TypedDict, total=False):
     flows_root: Optional[str]
     filesystem_roots: Sequence[str]
     dom_results_by_class: Mapping[str, Mapping[str, PlaywrightCheckResult]]
+    # Real, injectable DOM-evidence computation -- see _run_dom_checker/orchestrator/
+    # dom_verification.py and this module's own "DOM-EVIDENCE WIRING" docstring section. None
+    # (the default -- never set by any pre-existing test's own hand-built initial_state, or by
+    # run_scan() unless a caller passes dom_checker=) means "no real DOM check performed here" --
+    # a strict, additive no-op, never a silent behavior change to anything that predates it.
+    dom_checker: Optional[Callable[[TargetConfig, Sequence[str], str], Mapping[str, Mapping[str, Any]]]]
     # Written by make_langgraph_node's own node shape -- see module docstring's "WHY findings
     # ... IS NOT REUSED". Never read back as authoritative by anything in this module.
     findings: Annotated[list[dict[str, Any]], operator.add]
@@ -522,6 +543,31 @@ def verify_and_aggregate(
     }
 
 
+def _run_dom_checker(state: Mapping[str, Any]) -> Mapping[str, Mapping[str, Any]]:
+    """Real, injectable DOM-evidence computation -- see module docstring's "DOM-EVIDENCE
+    WIRING" and ``orchestrator/dom_verification.py``.
+
+    ``state["dom_checker"]`` is ``None`` by default, which makes this a pure, zero-cost pass-
+    through of whatever ``state["dom_results_by_class"]`` already holds (``{}`` unless a test
+    injected something directly) -- this is the path every pre-existing test in
+    ``orchestrator/tests/test_graph.py`` takes, completely unaffected by this function's
+    existence. A statically test-injected ``state["dom_results_by_class"]`` entry for a given
+    vuln_class always wins over whatever a real ``dom_checker`` would have computed for that
+    SAME class -- a test that explicitly supplies one is asserting something specific about it
+    and must never have it silently overwritten by a real browser call it never asked for.
+    """
+    static_results = dict(state.get("dom_results_by_class") or {})
+    dom_checker = state.get("dom_checker")
+    if dom_checker is None:
+        return static_results
+    try:
+        computed = dict(dom_checker(state["target"], state["vuln_classes"], state["scan_id"]) or {})
+    except Exception:  # noqa: BLE001 -- a dom_checker bug must never crash the whole scan
+        logger.exception("dom_checker raised -- continuing this scan with no real DOM evidence")
+        computed = {}
+    return {**computed, **static_results}
+
+
 def _verify_and_aggregate_node(state: Mapping[str, Any]) -> dict[str, Any]:
     return verify_and_aggregate(
         vuln_classes=state["vuln_classes"],
@@ -533,7 +579,7 @@ def _verify_and_aggregate_node(state: Mapping[str, Any]) -> dict[str, Any]:
         scan_id=state["scan_id"],
         flows_root=state.get("flows_root"),
         filesystem_roots=state.get("filesystem_roots") or (),
-        dom_results_by_class=state.get("dom_results_by_class"),
+        dom_results_by_class=_run_dom_checker(state),
     )
 
 
@@ -607,6 +653,7 @@ def run_scan(
     flows_root: Optional[str] = None,
     filesystem_roots: Sequence[str] = (),
     dom_results_by_class: Optional[Mapping[str, Mapping[str, PlaywrightCheckResult]]] = None,
+    dom_checker: Optional[Callable[[TargetConfig, Sequence[str], str], Mapping[str, Mapping[str, Any]]]] = None,
     trace_dir: Optional[str] = None,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> dict[str, Any]:
@@ -616,6 +663,15 @@ def run_scan(
     pass ``agents.get_agent``; tests inject fakes/pre-built agents directly) -- this is the one
     dependency-injection seam this function needs, matching ``agents.get_agent``'s own documented
     contract ("one call per vuln class, once per scan's agent roster").
+
+    ``dom_checker``, if given, is called exactly once, at the graph's own ``verify_and_aggregate``
+    fan-in join (see module docstring's "DOM-EVIDENCE WIRING") -- ``(target, vuln_classes,
+    scan_id) -> {vuln_class: {payload_id: PlaywrightCheckResult}}``, merged into whatever
+    ``dom_results_by_class`` was ALSO given directly (a static value for a given vuln_class
+    always wins over the computed one for that same class). ``None`` (the default) means no
+    real DOM check runs at all -- ``api/main.py`` is the one real caller that passes
+    ``orchestrator.dom_verification.dom_checker_for_scan`` by default; every test in this
+    project that does not pass this parameter is completely unaffected by its existence.
 
     POLICY.md Sec4.2's top-level exception handler: ANY unhandled exception from building the
     graph or invoking it (a real bug, not an expected runtime outcome -- every expected failure
@@ -642,6 +698,7 @@ def run_scan(
         "flows_root": flows_root,
         "filesystem_roots": list(filesystem_roots),
         "dom_results_by_class": dom_results_by_class or {},
+        "dom_checker": dom_checker,
         "findings": [],
         "agent_run_results": [],
         "agent_errors": [],

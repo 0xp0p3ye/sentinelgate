@@ -740,9 +740,24 @@
             "acknowledged_at": {
               "type": "string",
               "format": "date-time",
-              "description": "Timestamp the raw_content_tradeoff_acknowledged flag was set, when cloud_opt_in_scope=planning_and_raw_content. Omitted when scope=planning_only (nothing was acknowledged because nothing needed to be)."
+              "description": "Timestamp the raw_content_tradeoff_acknowledged flag was set, when cloud_opt_in_scope=planning_and_raw_content. Required in that case (enforced below, not just documented); omitted when scope=planning_only (nothing was acknowledged because nothing needed to be). Sourced from the request's own LlmConfig.raw_content_tradeoff_acknowledged_at -- never synthesized by the backend (guardrails.llm_routing.route_content refuses to)."
             }
           },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "cloud_opt_in_scope": {
+                    "const": "planning_and_raw_content"
+                  }
+                },
+                "required": ["cloud_opt_in_scope"]
+              },
+              "then": {
+                "required": ["acknowledged_at"]
+              }
+            }
+          ],
           "description": "Audit record of which LLM-routing tier actually ran (guardrails/POLICY.md Sec5.3) -- so a later audit of this report can see exactly which routing tier was active, not just infer it from LlmConfig's request-time intent."
         }
       }

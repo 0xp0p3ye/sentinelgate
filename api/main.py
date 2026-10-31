@@ -78,6 +78,37 @@ too, not just here):
      can never race ahead of an in-flight dashboard delivery attempt (docs/api-contract.md Sec4's
      delivery-failure rule is unaffected either way: the gate decision was already final the
      moment the scan's own run finished, before this POST is even attempted).
+  5. **`route_content`'s `acknowledged_at` argument is read straight off this request's own
+     `llm.raw_content_tradeoff_acknowledged_at` -- it is NEVER synthesized by this module any
+     more.** An earlier draft of this module (when `api/openapi.yaml`'s `LlmConfig` had no
+     companion timestamp field for `raw_content_tradeoff_acknowledged` at all) used this scan's
+     own `POST /scans`-received timestamp (`record.created_at`) as a documented, flagged,
+     best-effort stand-in -- harmless at the time because `guardrails/default_config.json` had
+     `llm_routing.cloud_opt_in.enabled=false`, making the whole raw-content-to-cloud path dead
+     code. Now that cloud opt-in for `planning_and_raw_content` is enabled by default (a
+     GitHub-hosted validation runner has no local Ollama to fall back to), that stand-in would
+     have become live and wrong: it recorded when this backend happened to receive the HTTP
+     request, not when the caller actually set the acknowledgment flag. `api/openapi.yaml`'s own
+     `allOf` now requires `raw_content_tradeoff_acknowledged_at` whenever
+     `raw_content_tradeoff_acknowledged=true` (enforced by `_SCAN_CREATE_VALIDATOR.iter_errors`
+     above, before either `route_content` call site below ever runs), so there is a real value to
+     read and nothing left for this module to invent. Both call sites below -- the `POST /scans`
+     pre-check and `_run_scan_background`'s own `ScanRequestParams.acknowledged_at` -- now read
+     the same real field directly.
+  6. **`app.state.dom_checker` now defaults to a REAL headless-browser check, not a no-op.**
+     `orchestrator.graph.run_scan`'s own `dom_checker` parameter has always existed as an
+     injectable seam (`orchestrator/tests/test_graph.py` exercises it), but until now this
+     module never passed anything for it at all, so a real `POST /scans` run's own
+     `dom_results_by_class` was always `{}` -- meaning `verifier.verify.counts_as_confirmation`
+     could never confirm any of `agents/payloads/xss.py`'s six templates (every one of them
+     declares `dom_script_executed`), no matter how real the underlying XSS was. This module now
+     passes `orchestrator.dom_verification.dom_checker_for_scan` by default (see that module's
+     own docstring for the real Playwright wiring and its documented, flagged limitations) --
+     safe to leave on unconditionally in every environment, including one with no browser/
+     mitmproxy at all: `verifier.playwright_check.check_dom_script_executed`'s own never-raise,
+     degrade-to-`"unavailable"` contract means a missing browser/unreachable proxy/target
+     degrades this to exactly the same no-real-evidence shape as before, never a crash and never
+     a false claim.
 
 Run (standalone): uvicorn api.main:app --host 0.0.0.0 --port 8000
 Run tests: python3 -m pytest api/tests/test_main.py -v
@@ -122,7 +153,7 @@ from guardrails.allowlist import AllowlistEntry, parse_allowlist_entries
 from guardrails.budgets import PolicyPrecedenceViolation, resolve_budget_override, resolve_confidence_bounds
 from guardrails.llm_routing import RoutingPolicyViolation, route_content
 
-from orchestrator import graph
+from orchestrator import dom_verification, graph
 
 logger = logging.getLogger("sentinelgate.api.main")
 
@@ -292,6 +323,13 @@ app.state.agent_builder = None
 #: Overridable in tests for the same reason -- a fast fake replacing orchestrator.graph.run_scan.
 app.state.run_scan_fn = graph.run_scan
 app.state.flows_root = os.environ.get(FLOWS_ROOT_ENV)
+#: Overridable in tests for the same reason -- a fast fake replacing a real headless-browser DOM
+#: check. Real by default (see this module's own docstring, decision 6): wiring this in for a
+#: real scan is this task's whole point, and it is safe to leave on unconditionally -- it
+#: degrades to no real evidence, never a crash, whenever Playwright/its browser binaries/the
+#: target/mitmproxy are not actually reachable (verifier.playwright_check's own documented
+#: contract).
+app.state.dom_checker = dom_verification.dom_checker_for_scan
 
 
 @app.exception_handler(RequestValidationError)
@@ -372,10 +410,18 @@ async def create_scan(request: Request) -> JSONResponse:
     # from -- it ends that agent's run with an empty transcript, no adaptive phase at all. Reject
     # such a request now, before any scan exists, rather than silently running a phase-1-only
     # scan with no signal that the requested BYOK routing was never actually honored.
+    #
+    # acknowledged_at is the REAL per-request timestamp (see this module's own docstring,
+    # decision 5) -- api/openapi.yaml's own allOf, just enforced above by
+    # _SCAN_CREATE_VALIDATOR.iter_errors(body), already guarantees this is a present, real
+    # date-time string whenever llm.raw_content_tradeoff_acknowledged=true, so there is nothing
+    # for this module to synthesize; it is None/absent exactly when route_content doesn't need it.
+    request_llm_config = body.get("llm") or {}
     try:
         route_content(
-            body.get("llm") or {}, "raw_hostile_content",
-            GUARDRAIL_CONFIG["llm_routing"].get("cloud_opt_in"), _iso(created_at),
+            request_llm_config, "raw_hostile_content",
+            GUARDRAIL_CONFIG["llm_routing"].get("cloud_opt_in"),
+            request_llm_config.get("raw_content_tradeoff_acknowledged_at"),
         )
     except (RoutingPolicyViolation, ValueError) as exc:
         return _error_response(422, "validation_error", "Request failed validation.", [str(exc)])
@@ -530,11 +576,12 @@ async def _run_scan_background(scan_id: str) -> None:
     try:
         allowlist_entry = ALLOWLIST_BY_ID[target_id]
         llm_config = request_body.get("llm")
-        acknowledged_at = (
-            _iso(record.created_at)
-            if llm_config and llm_config.get("raw_content_tradeoff_acknowledged")
-            else None
-        )
+        # The REAL per-request timestamp (see this module's own docstring, decision 5) -- not
+        # synthesized from record.created_at any more. Same schema guarantee as the POST /scans
+        # pre-check above: present and a real date-time string whenever
+        # raw_content_tradeoff_acknowledged=true, absent otherwise (exactly when route_content/
+        # resolve_llm_run_info don't need it).
+        acknowledged_at = (llm_config or {}).get("raw_content_tradeoff_acknowledged_at")
 
         params = graph.ScanRequestParams(
             scan_id=scan_id,
@@ -563,6 +610,7 @@ async def _run_scan_background(scan_id: str) -> None:
         try:
             report = await asyncio.to_thread(
                 run_scan_fn, params, agent_builder=agent_builder, flows_root=app.state.flows_root,
+                dom_checker=app.state.dom_checker,
             )
             status = "completed"
             error = None

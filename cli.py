@@ -13,6 +13,15 @@ Ground truth this module implements, read in full before writing any of this, no
                       precedence; the three endpoints this CLI drives)
   - docs/api-contract.md Sec4 (the exit-code contract: 0 pass / 1 block / 2 inconclusive, and
                       "any abnormal termination also means block" -- see :func:`main`)
+  - guardrails/POLICY.md Sec5.3 ("been told the tradeoff", concretely): a CLI warning banner at
+                      scan start whenever `llm.scope=planning_and_raw_content`, naming the
+                      provider (see :func:`_print_raw_content_cloud_disclosure_banner`) -- this
+                      did not exist in this module before; added alongside the fix making
+                      `build_scan_request` stamp a real `llm.raw_content_tradeoff_acknowledged_at`
+                      (api/openapi.yaml `LlmConfig`) whenever a config file sets
+                      `raw_content_tradeoff_acknowledged=true` without already supplying its own
+                      timestamp -- THIS invocation is genuinely when that acknowledgment is being
+                      exercised, not a proxy for it.
 
 SERVER LIFECYCLE -- IN-PROCESS THREAD, NOT A SUBPROCESS (a deliberate choice, documented here):
 this CLI starts ``api/main.py``'s real FastAPI app via an in-process ``uvicorn.Server`` run on a
@@ -50,6 +59,7 @@ import sys
 import threading
 import time
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -141,6 +151,24 @@ def build_scan_request(config: dict[str, Any], args: argparse.Namespace) -> dict
         llm_config["provider"] = args.llm_provider
     if args.llm_api_key_env:
         llm_config["api_key_env"] = args.llm_api_key_env
+    if llm_config.get("raw_content_tradeoff_acknowledged") and not llm_config.get(
+        "raw_content_tradeoff_acknowledged_at"
+    ):
+        # api/openapi.yaml's LlmConfig requires a real, non-synthesized
+        # raw_content_tradeoff_acknowledged_at whenever raw_content_tradeoff_acknowledged=true
+        # (guardrails.llm_routing.route_content refuses to invent one itself). THIS is where
+        # that real acknowledgment actually happens for a config-file-driven opt-in that didn't
+        # already carry its own timestamp: the moment THIS invocation is about to run with that
+        # flag set is genuinely when the operator/pipeline is exercising the acknowledgment, not
+        # a proxy for it -- unlike api/main.py's old, removed stand-in (this scan's own POST
+        # /scans-received time, a backend-internal detail with no connection to any real
+        # acknowledgment act). An explicit, config-file-supplied timestamp (e.g. tied to a
+        # documented one-time approval) is always honored as-is and never overwritten here.
+        # Stamped in the same breath as the Sec5.3 disclosure banner below (see
+        # run_scan_via_cli) -- both mark the same real moment.
+        llm_config["raw_content_tradeoff_acknowledged_at"] = report_builder._iso_utc(
+            datetime.now(timezone.utc)
+        )
     if llm_config:
         request["llm"] = llm_config
 
@@ -240,9 +268,37 @@ def _print_summary(report: dict[str, Any], gate_verdict: str, output_path: Path,
     )
 
 
+def _print_raw_content_cloud_disclosure_banner(llm_config: dict[str, Any]) -> None:
+    """guardrails/POLICY.md Sec5.3's own, otherwise-unenforced requirement: "Disclosure is not
+    satisfied by a line in a README. It is enforced at two points: CLI warning banner at scan
+    start, printed whenever scope='planning_and_raw_content' ... states plainly that raw target
+    responses/payloads and retrieved RAG documents will be sent to the named external provider
+    ... and names the provider." (The second enforcement point -- the evidence report recording
+    the flag -- already exists; this banner did not, until now.) Printed to stderr, like every
+    other diagnostic/warning message this CLI emits, so it never pollutes this command's one
+    structured stdout line (see :func:`_print_summary`).
+    """
+    if llm_config.get("scope") != "planning_and_raw_content":
+        return
+    provider = llm_config.get("provider", "local")
+    if provider == "local":
+        # api/openapi.yaml's own LlmConfig.scope description: "Ignored when provider=local
+        # (everything already stays on-box)" -- nothing actually leaves this machine in that
+        # case, so there is nothing to disclose, regardless of what scope/ack were set to.
+        return
+    print(
+        f"sentinelgate: WARNING -- raw target HTTP responses/payloads and retrieved RAG "
+        f"documents for this scan WILL BE SENT to the external '{provider}' LLM provider "
+        f"(llm.scope=planning_and_raw_content, guardrails/POLICY.md Sec5.2-5.3). Only "
+        f"appropriate for non-sensitive sandbox targets.",
+        file=sys.stderr,
+    )
+
+
 def run_scan_via_cli(args: argparse.Namespace) -> int:
     config = load_config(Path(args.config))
     request_body = build_scan_request(config, args)
+    _print_raw_content_cloud_disclosure_banner(request_body.get("llm") or {})
 
     if not request_body.get("commit_sha") and not request_body.get("image_digest"):
         print(

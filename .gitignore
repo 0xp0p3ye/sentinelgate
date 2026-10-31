@@ -25,3 +25,10 @@ docker-compose.override.yml
 docker-compose.override.yaml
 *.override.yml
 *.override.yaml
+
+# docker-compose.yml's mitmproxy service bind-mounts /flows here -- real flow-log JSONL +
+# captured request/response bodies from whatever targets a scan hit. Local runtime data, not
+# something to commit (and the bodies/ contents are raw attacker-influenced bytes from
+# sandboxed-target traffic). See that file's own comment on the mitmproxy `volumes:` entry and
+# README.md's "Running the full stack" section for the SENTINELGATE_FLOWS_ROOT this must match.
+.sentinelgate/

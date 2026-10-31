@@ -194,6 +194,50 @@ def test_openai_client_requires_a_non_empty_api_key():
         OpenAIChatClient(api_key="")
 
 
+def test_openai_client_attaches_status_code_on_http_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": {"message": "internal error"}})
+
+    client = OpenAIChatClient(api_key="sk-test-key", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(LlmCallError) as exc_info:
+        client.chat([], build_tool_schemas())
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.provider_error_code is None
+
+
+def test_openai_client_extracts_provider_error_code_from_a_groq_shaped_413_body():
+    # Live-verified (2026-10-31) real Groq response shape for a single over-budget request --
+    # see this task's own final response for the full writeup.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            413,
+            json={
+                "error": {
+                    "message": "Request too large for model ... on tokens per minute (TPM)",
+                    "type": "tokens",
+                    "code": "rate_limit_exceeded",
+                }
+            },
+        )
+
+    client = OpenAIChatClient(api_key="sk-test-key", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(LlmCallError) as exc_info:
+        client.chat([], build_tool_schemas())
+    assert exc_info.value.status_code == 413
+    assert exc_info.value.provider_error_code == "rate_limit_exceeded"
+
+
+def test_openai_client_provider_error_code_is_none_on_a_non_json_error_body():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="<html>service unavailable</html>")
+
+    client = OpenAIChatClient(api_key="sk-test-key", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(LlmCallError) as exc_info:
+        client.chat([], build_tool_schemas())
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.provider_error_code is None
+
+
 # --- AnthropicChatClient ----------------------------------------------------------------------
 def test_anthropic_translate_messages_splits_system_and_translates_tool_round_trip():
     messages = [

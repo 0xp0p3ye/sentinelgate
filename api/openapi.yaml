@@ -352,6 +352,20 @@ components:
             sent to the named external provider (guardrails/POLICY.md
             Sec5.2-5.3). A single cloud opt-in is deliberately not enough
             to also authorize this, most sensitive, data path.
+        raw_content_tradeoff_acknowledged_at:
+          type: string
+          format: date-time
+          description: >-
+            Required whenever raw_content_tradeoff_acknowledged=true
+            (enforced below) -- the real-world timestamp (ISO-8601, UTC)
+            at which the caller actually set that flag, e.g. when the
+            CLI printed guardrails/POLICY.md Sec5.3's disclosure banner
+            for this run and went ahead. Not a value this backend may
+            synthesize from request-receipt or report-build time:
+            guardrails.llm_routing.route_content requires this exact
+            timestamp and refuses to invent one whenever raw content
+            actually routes to cloud. Echoed into the evidence report as
+            LlmRun.llm_routing_used.acknowledged_at for that case.
       allOf:
         - if:
             properties:
@@ -371,6 +385,13 @@ components:
               raw_content_tradeoff_acknowledged:
                 const: true
             required: [raw_content_tradeoff_acknowledged]
+        - if:
+            properties:
+              raw_content_tradeoff_acknowledged:
+                const: true
+            required: [raw_content_tradeoff_acknowledged]
+          then:
+            required: [raw_content_tradeoff_acknowledged_at]
       description: >-
         Omitting this object entirely selects the local provider (Ollama,
         Qwen2.5-7B-Instruct), which needs no key.

@@ -121,10 +121,12 @@ def test_resolve_llm_run_info_respects_explicit_model_override():
 
 
 def test_resolve_llm_run_info_cloud_requested_but_policy_disabled_falls_back_to_local():
-    """guardrails/default_config.json's llm_routing.cloud_opt_in.enabled=false in this project's
-    actual deployment -- openai/anthropic always resolve to 'local' for raw content unless the
-    operator's policy explicitly enables cloud (guardrails.llm_routing.route_content's own
-    documented fail-safe default).
+    """Self-contained: passes a literal disabled policy dict directly, independent of whatever
+    guardrails/default_config.json's own llm_routing.cloud_opt_in.enabled currently is (it is
+    now true by default -- see api/tests/test_main.py's own routing tests for the real-default-
+    config case). openai/anthropic always resolve to 'local' for raw content whenever the
+    POLICY PASSED HERE has cloud disabled, regardless of what the request asks (guardrails.
+    llm_routing.route_content's own documented fail-safe default).
     """
     provider, model, _ = report_builder.resolve_llm_run_info(
         {"provider": "openai", "model": "gpt-4.1"}, {"enabled": False}, None

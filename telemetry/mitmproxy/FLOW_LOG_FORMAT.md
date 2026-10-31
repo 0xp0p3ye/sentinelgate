@@ -90,7 +90,10 @@ e.g. `a1b2c3d4-....jsonl?vuln_class=sqli`. This is a valid relative URI-referenc
 path component is the exact flow-log filename, relative to this volume's root, and whose query
 tells a consumer which lines to treat as that class's coverage evidence: every JSONL line in that
 file whose `vuln_class` field equals the query value. A Verifier resolving this should: open
-`<scan_id>.jsonl` under its own mount of the `sentinelgate-mitmproxy-flows` volume, filter lines by
+`<scan_id>.jsonl` under `$SENTINELGATE_FLOWS_ROOT` -- the host directory `docker-compose.yml`
+bind-mounts at this container's `/flows` (see that file's own comment on the `mitmproxy` service's
+`volumes:` entry, and README.md's "Running the full stack" section for the exact value a
+host-native orchestrator process must export this as) -- filter lines by
 `vuln_class`, and derive coverage from the distinct `payload_id` values present (and, for a
 rejected/blocked flow, from `policy_decision.allowed=false` -- a payload the policy layer itself
 blocked was never actually delivered to the target, which matters to whether it counts as "sent"
@@ -266,13 +269,35 @@ not just unit-tested in isolation:
   the intended `core`-only-is-egress-capable design in `policy_core.discover_default_gateway_ips()`
   / `discover_default_route_subnets()`.
 
-**Still not verified, and genuinely needs the real stack:** the real three-network *Compose*
-topology specifically (`sentinelgate-core` + `sentinelgate-sandbox-juice` +
-`sentinelgate-sandbox-dvwa`, as this image's own `docker-compose.yml` service block wires it,
-rather than this build's throwaway substitute networks); the real `setup.php` CSRF
-GET-token-then-POST sequence against a real DVWA container (no live DVWA was available to this
-build, so the bootstrap-token bypass was only confirmed to let a request through, not that a real
-DVWA setup flow succeeds once it does); real `juice-shop`/`dvwa` application responses (a generic
-`whoami` echo server stood in for both targets, proving the proxy's own policy logic, not
-anything about the real apps' behavior); and mitmweb's in-memory flow-store memory usage against
-this container's `256m` `mem_limit` under a realistically long scan's flow volume.
+**Still not verified, and genuinely needs the real stack:** the real `setup.php` CSRF
+GET-token-then-POST sequence against a real DVWA container (confirmed the bootstrap-token bypass
+lets a request through in isolation, but not yet that a real DVWA setup flow succeeds once it
+does); and mitmweb's in-memory flow-store memory usage against this container's `256m` `mem_limit`
+under a realistically long scan's flow volume.
+
+**Confirmed live against the real stack** (docker-expert, 2026-10-31, `docker compose up -d
+qdrant mitmproxy juice-shop dvwa` against this project's actual `docker-compose.yml` -- the three
+items the paragraph above used to list as still needing the real stack, now resolved):
+- The real three-network Compose topology (`sentinelgate-core` + `sentinelgate-sandbox-juice` +
+  `sentinelgate-sandbox-dvwa`, exactly as this project's own `docker-compose.yml` wires the
+  `mitmproxy` service). The startup log's forbidden-networks list contained exactly
+  `sentinelgate-core`'s own subnet and nothing else -- neither sandbox network appeared, matching
+  the intended design.
+- Real `juice-shop`/`dvwa` application responses, not a `whoami` stand-in: a proxied
+  `GET http://juice-shop:3000/rest/admin/application-version` returned the real
+  `{"version":"20.3.0"}` body with a real 200, and a proxied `GET http://dvwa/login.php` returned
+  a real DVWA login page with a real 200, both through `127.0.0.1:8080`. The DVWA cookie pin
+  applied for real against the real app (`dvwa_cookie_pinned: true`, forwarded `Cookie:
+  security=low` on a request that carried no cookie at all). A deny case
+  (`GET http://example.com/`, not in the allowlist) returned a real 403
+  `sentinelgate_policy_denied` body and was logged with `policy_decision.allowed: false`,
+  `target_id: null`.
+- `/flows` as a genuine host bind mount (`docker-compose.yml`'s own comment on the `mitmproxy`
+  service's `volumes:` entry): `docker inspect sentinelgate-mitmproxy` showed
+  `{"Type": "bind", "Source": "<repo>/.sentinelgate/flows", "Destination": "/flows"}`; all three
+  requests above produced real JSONL lines at that exact host path (not just inside the
+  container), readable directly by `verifier.flow_log.load_flow_log` and by
+  `orchestrator.graph._load_flow_records` (which reported `telemetry_reachable=True` with 3 real
+  records for the scan_id used) from a plain host Python process with no Docker SDK/exec
+  involved -- the actual consumer path a host-native orchestrator uses, not just a raw file
+  listing.

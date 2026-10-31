@@ -24,23 +24,34 @@ call to :func:`build_evidence_report` -- including every one made by this module
 suite -- runs the real schema validator before returning, and raises
 :class:`ReportBuildError` (never returns a half-built or invalid dict) if that check fails.
 
-KNOWN, FLAGGED GAP -- raw-content-routing acknowledgment timestamp (see
-:func:`resolve_llm_run_info`): ``api/openapi.yaml``'s ``LlmConfig.raw_content_tradeoff_acknowledged``
-is a bare boolean with NO companion timestamp field, yet
-``guardrails.llm_routing.route_content`` requires a real ``acknowledged_at`` (and refuses to
-synthesize one) whenever raw content actually routes to a cloud provider, and
-``api/evidence_report.schema.json``'s own ``LlmRun.llm_routing_used.acknowledged_at`` wants "the
-timestamp the flag was actually set." There is no such timestamp anywhere in the frozen request
-shape to read. This module's documented, flagged choice: use the time the scan's ``POST /scans``
-request was RECEIVED as a best-effort stand-in, never a synthesized "now" at report-build time
-(which would at least drift further from the true acknowledgment moment) -- NOT claimed correct,
-only less wrong than crashing the scan or inventing a value with no provenance at all. In this
-project's actual default deployment (``guardrails/default_config.json``'s
-``llm_routing.cloud_opt_in.enabled: false``), this path is unreachable: ``route_content`` always
-resolves to ``provider_used="local"`` regardless of what a request asks, so ``acknowledged_at``
-is never actually consulted. Flagged in this task's final response and to-do.md for an owner
-decision on adding the missing field to ``api/openapi.yaml``, not silently added here (that file
-is frozen).
+CLOSED GAP -- raw-content-routing acknowledgment timestamp (see :func:`resolve_llm_run_info`):
+``api/openapi.yaml``'s ``LlmConfig`` previously had ``raw_content_tradeoff_acknowledged`` as a
+bare boolean with NO companion timestamp field, even though ``guardrails.llm_routing.route_content``
+requires a real ``acknowledged_at`` (and refuses to synthesize one) whenever raw content actually
+routes to a cloud provider, and ``api/evidence_report.schema.json``'s own
+``LlmRun.llm_routing_used.acknowledged_at`` wants "the timestamp the flag was actually set." This
+module's own previous choice -- documented here, never silently applied -- was to accept whatever
+``acknowledged_at`` its caller passed in, which in practice meant ``api/main.py`` passing the
+scan's own ``POST /scans``-received timestamp as a best-effort stand-in: not claimed correct,
+only less wrong than crashing the scan or inventing a value with no provenance at all.
+
+That stand-in was harmless only as long as ``guardrails/default_config.json`` had
+``llm_routing.cloud_opt_in.enabled: false`` (``route_content`` always resolved to
+``provider_used="local"`` regardless of what a request asked, so ``acknowledged_at`` was never
+actually consulted) -- it is enabled by default now, making this a real, live path. The actual
+fix: ``api/openapi.yaml``'s ``LlmConfig`` now has a real
+``raw_content_tradeoff_acknowledged_at`` field, required (schema ``allOf``) whenever
+``raw_content_tradeoff_acknowledged=true``, and ``api/evidence_report.schema.json``'s
+``LlmRun.llm_routing_used.acknowledged_at`` is now itself required (schema ``allOf``) whenever
+``cloud_opt_in_scope="planning_and_raw_content"`` rather than merely documented as such.
+``api/main.py`` and ``cli.py`` are where this real value is actually produced/sourced (``cli.py``
+stamps it at request-build time when a caller's config sets the boolean flag without an explicit
+timestamp of its own, printing guardrails/POLICY.md Sec5.3's disclosure banner in the same place;
+``api/main.py`` just reads the now-guaranteed-present request field) -- THIS module remains a
+pure pass-through, as it always was: :func:`resolve_llm_run_info` takes whatever real
+``acknowledged_at`` its caller supplies and forwards it into ``route_content`` unchanged. No
+behavior in this module changed; only the provenance of the value every caller now passes it
+did.
 
 Run: python3 -m pytest orchestrator/tests/test_report_builder.py -v
 """
@@ -143,7 +154,10 @@ def resolve_llm_run_info(
     (``agents.llm_client.DEFAULT_OLLAMA_MODEL``/``DEFAULT_OPENAI_MODEL``/``DEFAULT_ANTHROPIC_MODEL``
     -- read directly from that module, never re-typed by hand).
 
-    See this module's own docstring for the known, flagged ``acknowledged_at`` provenance gap.
+    See this module's own docstring for the ``acknowledged_at`` provenance fix: this function
+    itself does not compute or source that value -- it takes whatever its caller (ultimately
+    ``api/main.py``, reading the request's own ``LlmConfig.raw_content_tradeoff_acknowledged_at``)
+    supplies and forwards it unchanged into ``route_content``.
 
     ``guardrails.llm_routing.route_content`` RAISES ``RoutingPolicyViolation`` (a ``ValueError``
     subclass), rather than silently downgrading, when a request asks for a non-local provider

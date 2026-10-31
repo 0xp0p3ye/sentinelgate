@@ -19,6 +19,16 @@ Verification status (see this task's final response for the full writeup):
     API in this session -- no BYOK key is configured in this environment. Treat them as
     reviewed-but-unverified-live, consistent with this project's own convention of flagging that
     distinction explicitly rather than implying a confidence level this session cannot back up.
+  * CONFIRMED (a later task, 2026-10-31): ``OpenAIChatClient`` already honors a caller-supplied
+    ``base_url`` everywhere it talks to the network -- ``api.openai.com`` only ever appears as
+    ``DEFAULT_OPENAI_BASE_URL``, a default value, never hardcoded inside ``chat()`` itself (which
+    only ever uses ``self.base_url``). This is what makes it usable, unmodified, against any
+    OpenAI-*compatible* HTTP API (Groq, NVIDIA NIM, a self-hosted proxy, ...) -- no new provider
+    enum value needed; see ``agents/llm_pool.py`` for the shared-key-pool rotation/failover
+    wrapper built around exactly this, and that same task's final response for a real, live
+    chat-completion proof against both Groq and NVIDIA NIM (including the real HTTP 413, not
+    429, Groq uses for a single over-budget request -- see ``LlmCallError.provider_error_code``
+    below).
 """
 from __future__ import annotations
 
@@ -52,6 +62,29 @@ class LlmCallError(RuntimeError):
     expected to catch this and end the agent's turn with a budget/system-failure-style outcome,
     never to retry silently forever.
     """
+
+    def __init__(
+        self, message: str, *, status_code: Optional[int] = None, provider_error_code: Optional[str] = None
+    ) -> None:
+        super().__init__(message)
+        #: The provider's real HTTP status code, set only when this error was raised because
+        #: ``response.raise_for_status()`` rejected the response (``httpx.HTTPStatusError``) --
+        #: ``None`` for every other failure mode (connection error, timeout, non-JSON body, a
+        #: malformed response shape).
+        self.status_code = status_code
+        #: The provider's own machine-readable error code from its JSON body's
+        #: ``error.code`` field (OpenAI-compatible providers' documented shape), when the body
+        #: was parseable -- ``None`` otherwise. Set only by :class:`OpenAIChatClient` (the one
+        #: provider shape this project confirmed actually needs it -- see below). Exists
+        #: specifically because a provider's rate-limit condition is not always a 429: live-
+        #: verified (2026-10-31) that Groq returns HTTP 413 ("Request Entity Too Large"), not
+        #: 429, when a single request's prompt alone exceeds the account's per-minute token
+        #: budget for that model -- with a body shaped
+        #: ``{"error": {"code": "rate_limit_exceeded", "type": "tokens", ...}}``. Checking
+        #: ``status_code`` alone cannot distinguish that from an unrelated, non-retryable 413;
+        #: this field is what lets a caller (agents/llm_pool.py's RotatingPoolChatClient) make
+        #: that distinction structurally instead of parsing this exception's message string.
+        self.provider_error_code = provider_error_code
 
 
 @dataclass(frozen=True)
@@ -141,6 +174,11 @@ class OllamaChatClient(LlmClient):
             response = self._client.post(f"{self.base_url}/api/chat", json=payload)
             response.raise_for_status()
             data = response.json()
+        except httpx.HTTPStatusError as exc:
+            raise LlmCallError(
+                f"Ollama chat call to {self.base_url}/api/chat failed: {exc}",
+                status_code=exc.response.status_code,
+            ) from exc
         except httpx.HTTPError as exc:
             raise LlmCallError(f"Ollama chat call to {self.base_url}/api/chat failed: {exc}") from exc
         except json.JSONDecodeError as exc:
@@ -212,6 +250,24 @@ class OpenAIChatClient(LlmClient):
             )
             response.raise_for_status()
             data = response.json()
+        except httpx.HTTPStatusError as exc:
+            # Best-effort: extract the provider's own machine-readable error.code (OpenAI-
+            # compatible providers' documented body shape -- {"error": {"code": ..., ...}}) so a
+            # caller can distinguish e.g. Groq's real, live-verified "413 + rate_limit_exceeded"
+            # (this project's own agents/llm_pool.py does exactly that) from an unrelated 413.
+            # Never raises itself -- a non-JSON or unexpectedly-shaped error body just leaves
+            # provider_error_code as None, same as any other failure mode.
+            provider_error_code = None
+            try:
+                error_body = exc.response.json()
+                provider_error_code = (error_body.get("error") or {}).get("code")
+            except (json.JSONDecodeError, AttributeError, ValueError):
+                provider_error_code = None
+            raise LlmCallError(
+                f"OpenAI chat call to {self.base_url}/chat/completions failed: {exc}",
+                status_code=exc.response.status_code,
+                provider_error_code=provider_error_code,
+            ) from exc
         except httpx.HTTPError as exc:
             raise LlmCallError(f"OpenAI chat call to {self.base_url}/chat/completions failed: {exc}") from exc
         except json.JSONDecodeError as exc:
@@ -357,6 +413,11 @@ class AnthropicChatClient(LlmClient):
             response = self._client.post(f"{self.base_url}/messages", json=payload, headers=headers)
             response.raise_for_status()
             data = response.json()
+        except httpx.HTTPStatusError as exc:
+            raise LlmCallError(
+                f"Anthropic messages call to {self.base_url}/messages failed: {exc}",
+                status_code=exc.response.status_code,
+            ) from exc
         except httpx.HTTPError as exc:
             raise LlmCallError(f"Anthropic messages call to {self.base_url}/messages failed: {exc}") from exc
         except json.JSONDecodeError as exc:

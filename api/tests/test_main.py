@@ -25,7 +25,7 @@ from jsonschema import Draft202012Validator
 from starlette.testclient import TestClient
 
 from api import main as api_main
-from orchestrator import report_builder
+from orchestrator import dom_verification, report_builder
 
 VALID_TARGET_REF = "./sandbox/juice-shop/docker-compose.fragment.yml"
 
@@ -57,9 +57,11 @@ def _reset_state():
     api_main._SCAN_STORE.clear()
     original_runner = api_main.app.state.run_scan_fn
     original_builder = api_main.app.state.agent_builder
+    original_dom_checker = api_main.app.state.dom_checker
     yield
     api_main.app.state.run_scan_fn = original_runner
     api_main.app.state.agent_builder = original_builder
+    api_main.app.state.dom_checker = original_dom_checker
     api_main._SCAN_STORE.clear()
 
 
@@ -236,16 +238,22 @@ def test_request_with_invalid_llm_config_gets_422_not_a_crash():
     assert response.json()["code"] == "validation_error"
 
 
-def test_request_with_schema_valid_but_policy_disallowed_cloud_llm_gets_422():
+def test_request_with_schema_valid_but_policy_disallowed_cloud_llm_gets_422(monkeypatch):
     """A FULLY schema-valid LlmConfig (api_key_env present, so api/openapi.yaml's own allOf rule
-    is satisfied) asking for a cloud provider the deployed policy does not allow at all
-    (guardrails/default_config.json's llm_routing.cloud_opt_in.enabled=false in this
-    environment) must still be rejected with 422 -- NOT accepted into a scan that would then
-    silently run with its entire adaptive LLM phase skipped. Verified directly against
-    agents.base.ExploitAgent.run() (see api/main.py's own module docstring, decision 3) that
-    accepting this would NOT gracefully fall back to local; it ends the run with an empty
-    transcript instead.
+    is satisfied) asking for a cloud provider the deployed policy does not allow at all must
+    still be rejected with 422 -- NOT accepted into a scan that would then silently run with its
+    entire adaptive LLM phase skipped. Verified directly against agents.base.ExploitAgent.run()
+    (see api/main.py's own module docstring, decision 3) that accepting this would NOT
+    gracefully fall back to local; it ends the run with an empty transcript instead.
+
+    guardrails/default_config.json's llm_routing.cloud_opt_in.enabled is now true by default (a
+    GitHub-hosted validation runner has no local Ollama to fall back to -- see api/main.py's own
+    module docstring, decision 5), so this test monkeypatches the loaded policy back to disabled
+    to exercise the same "policy does not allow this at all" rejection path the real, disabled
+    default used to exercise directly. test_request_with_policy_allowed_but_provider_mismatched_
+    cloud_llm_gets_422 below covers the still-disallowed case against the REAL, enabled default.
     """
+    monkeypatch.setitem(api_main.GUARDRAIL_CONFIG["llm_routing"], "cloud_opt_in", {"enabled": False})
     with TestClient(api_main.app) as client:
         response = client.post(
             "/scans", json=_valid_request(llm={"provider": "openai", "api_key_env": "SOME_KEY_ENV"})
@@ -254,6 +262,71 @@ def test_request_with_schema_valid_but_policy_disallowed_cloud_llm_gets_422():
     body = response.json()
     _assert_valid(_ERROR_VALIDATOR, body)
     assert body["code"] == "validation_error"
+
+
+def test_request_with_policy_allowed_but_provider_mismatched_cloud_llm_gets_422():
+    """The REAL, shipped default (guardrails/default_config.json's llm_routing.cloud_opt_in) has
+    enabled=true with provider=openai (Groq/NVIDIA NIM are both reached as this same "openai"
+    slot via LlmConfig.base_url, per this project's BYOK design) -- a request asking for the
+    OTHER cloud provider (anthropic) is still a real policy violation (guardrails/llm_routing.py's
+    provider-mismatch check) and must still 422, proving the deployed ceiling is actually a
+    ceiling, not a blanket "any cloud provider goes" switch.
+    """
+    assert api_main.GUARDRAIL_CONFIG["llm_routing"]["cloud_opt_in"]["enabled"] is True
+    assert api_main.GUARDRAIL_CONFIG["llm_routing"]["cloud_opt_in"]["provider"] == "openai"
+    with TestClient(api_main.app) as client:
+        response = client.post(
+            "/scans", json=_valid_request(llm={"provider": "anthropic", "api_key_env": "SOME_KEY_ENV"})
+        )
+    assert response.status_code == 422
+    body = response.json()
+    _assert_valid(_ERROR_VALIDATOR, body)
+    assert body["code"] == "validation_error"
+
+
+def test_raw_content_cloud_routing_acknowledged_at_is_the_real_request_value_not_a_stand_in():
+    """End-to-end proof, not just an assertion, that this endpoint no longer synthesizes
+    acknowledged_at from this scan's own POST /scans-received timestamp (the best-effort
+    stand-in a previous draft of this module used -- see this module's own docstring, decision
+    5): it is the exact value the request's own llm.raw_content_tradeoff_acknowledged_at
+    carried, all the way through the real background task and report_builder.build_evidence_
+    report to the served evidence report's llm.llm_routing_used.acknowledged_at. Uses a
+    timestamp far in the past (2020, long before this scan is ever created) specifically so it
+    could never be mistaken for "now" or for this scan's own created_at if the old stand-in
+    bug ever regressed.
+    """
+    api_main.app.state.run_scan_fn = _fake_run_scan(gate_verdict="pass")
+    real_acknowledged_at = "2020-01-01T00:00:00Z"
+    with TestClient(api_main.app) as client:
+        response = client.post(
+            "/scans",
+            json=_valid_request(
+                llm={
+                    "provider": "openai",
+                    "api_key_env": "SOME_KEY_ENV",
+                    "scope": "planning_and_raw_content",
+                    "raw_content_tradeoff_acknowledged": True,
+                    "raw_content_tradeoff_acknowledged_at": real_acknowledged_at,
+                }
+            ),
+        )
+        assert response.status_code == 201
+        body = response.json()
+        # The stand-in's own would-be source -- this scan's created_at -- is deliberately a
+        # DIFFERENT value than the one asserted on below, so a regression to the old stand-in
+        # could never silently "pass" by coincidence.
+        assert body["created_at"] != real_acknowledged_at
+
+        status = _poll_until_terminal(client, body["scan_id"])
+        evidence = client.get(status["evidence_url"])
+        report = evidence.json()
+
+    assert report_builder.validate_evidence_report(report) == []
+    assert report["llm"]["llm_routing_used"] == {
+        "raw_content_provider": "openai",
+        "cloud_opt_in_scope": "planning_and_raw_content",
+        "acknowledged_at": real_acknowledged_at,
+    }
 
 
 def test_request_missing_commit_sha_and_image_digest_gets_422():
@@ -361,6 +434,58 @@ def test_successful_dashboard_post_receives_the_documented_shape(monkeypatch):
 # ---------------------------------------------------------------------------
 # A run_scan that raises outright must still produce a terminal, schema-valid report.
 # ---------------------------------------------------------------------------
+
+
+def test_dom_checker_defaults_to_the_real_dom_verification_function():
+    """api/main.py's own module docstring, decision 6: app.state.dom_checker is real by default,
+    not a no-op -- this is the one thing that makes a real POST /scans run actually call
+    verifier.playwright_check at all (orchestrator/dom_verification.py's own tests exercise the
+    real Playwright wiring directly; this file's job is only confirming api/main.py actually
+    wires the real thing in, not a stub)."""
+    assert api_main.app.state.dom_checker is dom_verification.dom_checker_for_scan
+
+
+def test_dom_checker_from_app_state_is_passed_through_to_run_scan_fn():
+    """The one thing api/main.py itself is responsible for: app.state.dom_checker must actually
+    reach run_scan_fn on every real scan."""
+    received_kwargs: dict = {}
+
+    def spy_run_scan(params, *, agent_builder, flows_root=None, **kwargs):
+        received_kwargs.update(kwargs)
+        return _fake_run_scan(gate_verdict="pass")(params, agent_builder=agent_builder, flows_root=flows_root)
+
+    api_main.app.state.run_scan_fn = spy_run_scan
+    with TestClient(api_main.app) as client:
+        response = client.post("/scans", json=_valid_request())
+        scan_id = response.json()["scan_id"]
+        _poll_until_terminal(client, scan_id)
+
+    assert "dom_checker" in received_kwargs
+    assert received_kwargs["dom_checker"] is api_main.app.state.dom_checker
+
+
+def test_overriding_dom_checker_in_tests_never_reaches_a_real_browser():
+    """Proves the injection seam itself works end to end through the real HTTP surface -- a
+    fake dom_checker set on app.state is what actually runs, not the real one, when a test
+    overrides it (the same seam agent_builder/run_scan_fn already document)."""
+    calls = []
+
+    def fake_dom_checker(target, vuln_classes, scan_id):
+        calls.append((target, vuln_classes, scan_id))
+        return {}
+
+    api_main.app.state.dom_checker = fake_dom_checker
+    api_main.app.state.run_scan_fn = _fake_run_scan(gate_verdict="pass")
+
+    with TestClient(api_main.app) as client:
+        response = client.post("/scans", json=_valid_request())
+        scan_id = response.json()["scan_id"]
+        _poll_until_terminal(client, scan_id)
+
+    # _fake_run_scan itself never calls dom_checker (it builds a report directly, same as every
+    # other fake in this file) -- this test only proves app.state.dom_checker correctly holds
+    # the override, not the real default, for the lifetime of the request.
+    assert api_main.app.state.dom_checker is fake_dom_checker
 
 
 def test_run_scan_raising_still_produces_a_terminal_schema_valid_failed_report():

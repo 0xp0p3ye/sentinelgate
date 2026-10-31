@@ -184,6 +184,51 @@ def test_validate_combination_rejects_blank_vendor_label(blank_label):
 
 
 # ============================================================================
+# _validate_env_var_name / the opt-in DASHBOARD_VENDOR_ENV_VAR_ALLOWLIST
+# ============================================================================
+
+
+def test_validate_env_var_name_denylist_always_applies_regardless_of_allowlist(monkeypatch):
+    monkeypatch.delenv(vendors._ALLOWLIST_ENV_VAR, raising=False)
+    with pytest.raises(vendors.VendorValidationError, match="control-plane secrets"):
+        vendors._validate_env_var_name("DASHBOARD_ADMIN_TOKEN")
+
+
+def test_validate_env_var_name_unset_allowlist_keeps_original_permissive_behavior(monkeypatch):
+    """No DASHBOARD_VENDOR_ENV_VAR_ALLOWLIST at all -- today's original
+    behavior (denylist-only) is preserved; any format-valid, non-denied
+    name is accepted, matching this project's own ease-of-demo default."""
+    monkeypatch.delenv(vendors._ALLOWLIST_ENV_VAR, raising=False)
+    vendors._validate_env_var_name("GROQ_API_1")
+    vendors._validate_env_var_name("SOME_RANDOM_THIRD_PARTY_KEY")  # must NOT raise
+
+
+def test_validate_env_var_name_set_allowlist_rejects_a_name_not_listed(monkeypatch):
+    monkeypatch.setenv(vendors._ALLOWLIST_ENV_VAR, "GROQ_API_1,GROQ_API_2,GROQ_API_3,NVIDIA_NIM_API_KEY")
+    with pytest.raises(vendors.VendorValidationError, match="allowlist"):
+        vendors._validate_env_var_name("AWS_SECRET_ACCESS_KEY")
+
+
+def test_validate_env_var_name_set_allowlist_accepts_a_listed_name(monkeypatch):
+    monkeypatch.setenv(vendors._ALLOWLIST_ENV_VAR, "GROQ_API_1,GROQ_API_2,GROQ_API_3,NVIDIA_NIM_API_KEY")
+    vendors._validate_env_var_name("NVIDIA_NIM_API_KEY")  # must NOT raise
+
+
+def test_validate_env_var_name_empty_string_allowlist_is_a_full_lockdown(monkeypatch):
+    """Setting the var to "" is NOT the same as leaving it unset -- it is
+    a deliberate, explicit "allow nothing" lockdown, per _resolve_allowlist's
+    own docstring."""
+    monkeypatch.setenv(vendors._ALLOWLIST_ENV_VAR, "")
+    with pytest.raises(vendors.VendorValidationError, match="allowlist"):
+        vendors._validate_env_var_name("GROQ_API_1")
+
+
+def test_resolve_allowlist_strips_whitespace_around_entries(monkeypatch):
+    monkeypatch.setenv(vendors._ALLOWLIST_ENV_VAR, " GROQ_API_1 , GROQ_API_2 ")
+    assert vendors._resolve_allowlist() == frozenset({"GROQ_API_1", "GROQ_API_2"})
+
+
+# ============================================================================
 # create_vendor
 # ============================================================================
 

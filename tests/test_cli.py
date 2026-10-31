@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,81 @@ def test_build_scan_request_layers_cli_overrides_on_top_of_config():
     assert request["llm"] == {"provider": "openai", "api_key_env": "MY_KEY_ENV"}
     assert request["confidence_threshold"] == 0.85
     assert request["target"]["ref"] == "./sandbox/dvwa/docker-compose.fragment.yml"
+
+
+def test_build_scan_request_stamps_raw_content_tradeoff_acknowledged_at_when_absent():
+    """api/openapi.yaml's LlmConfig requires raw_content_tradeoff_acknowledged_at whenever
+    raw_content_tradeoff_acknowledged=true. cli.py is where the real acknowledgment actually
+    happens for a config-file-driven opt-in with no timestamp of its own: this invocation
+    itself is the real moment the flag is being exercised, so build_scan_request stamps real
+    current UTC time -- never a stand-in unrelated to any actual acknowledgment act.
+    """
+    parser = cli.build_arg_parser()
+    args = parser.parse_args(["scan", "--config", "x", "--output-json", "y"])
+    config = {
+        "target": {"ref": "./sandbox/dvwa/docker-compose.fragment.yml"},
+        "llm": {
+            "provider": "openai",
+            "api_key_env": "SOME_KEY_ENV",
+            "scope": "planning_and_raw_content",
+            "raw_content_tradeoff_acknowledged": True,
+        },
+    }
+    before = report_builder._iso_utc(datetime.now(timezone.utc))
+    request = cli.build_scan_request(config, args)
+    after = report_builder._iso_utc(datetime.now(timezone.utc))
+
+    stamped = request["llm"]["raw_content_tradeoff_acknowledged_at"]
+    assert stamped.endswith("Z")
+    assert before <= stamped <= after  # ISO-8601 UTC "...Z" strings sort lexicographically by time
+
+
+def test_build_scan_request_preserves_an_explicit_raw_content_tradeoff_acknowledged_at():
+    """An operator-supplied, explicit timestamp (e.g. tied to a documented one-time approval)
+    is honored as-is and never silently overwritten with "now"."""
+    parser = cli.build_arg_parser()
+    args = parser.parse_args(["scan", "--config", "x", "--output-json", "y"])
+    config = {
+        "target": {"ref": "./sandbox/dvwa/docker-compose.fragment.yml"},
+        "llm": {
+            "provider": "openai",
+            "api_key_env": "SOME_KEY_ENV",
+            "scope": "planning_and_raw_content",
+            "raw_content_tradeoff_acknowledged": True,
+            "raw_content_tradeoff_acknowledged_at": "2020-01-01T00:00:00Z",
+        },
+    }
+    request = cli.build_scan_request(config, args)
+    assert request["llm"]["raw_content_tradeoff_acknowledged_at"] == "2020-01-01T00:00:00Z"
+
+
+def test_build_scan_request_does_not_stamp_when_acknowledged_flag_is_absent():
+    parser = cli.build_arg_parser()
+    args = parser.parse_args(["scan", "--config", "x", "--output-json", "y"])
+    config = {"target": {"ref": "./sandbox/dvwa/docker-compose.fragment.yml"}, "llm": {"provider": "local"}}
+    request = cli.build_scan_request(config, args)
+    assert "raw_content_tradeoff_acknowledged_at" not in request["llm"]
+
+
+def test_disclosure_banner_prints_to_stderr_only_for_raw_content_scope_and_a_cloud_provider(capsys):
+    cli._print_raw_content_cloud_disclosure_banner({"provider": "local"})
+    assert capsys.readouterr().err == ""
+
+    # scope=planning_and_raw_content is documented as "Ignored when provider=local" (api/
+    # openapi.yaml LlmConfig.scope) -- nothing leaves the machine, so no banner either, even
+    # though the scope string itself is set.
+    cli._print_raw_content_cloud_disclosure_banner(
+        {"provider": "local", "scope": "planning_and_raw_content"}
+    )
+    assert capsys.readouterr().err == ""
+
+    cli._print_raw_content_cloud_disclosure_banner(
+        {"provider": "openai", "scope": "planning_and_raw_content"}
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "openai" in captured.err
+    assert "planning_and_raw_content" in captured.err
 
 
 def test_build_scan_request_preserves_config_values_with_no_cli_overrides():

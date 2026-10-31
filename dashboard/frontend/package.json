@@ -2,7 +2,7 @@
   "name": "sentinelgate-dashboard-frontend",
   "private": true,
   "version": "0.1.0",
-  "description": "Minimal React frontend for the SentinelGate dashboard backend (dashboard/api.py). Three views: scan history, evidence-report detail, pending human reviews. No scan configuration lives here -- target selection, budgets, and LLM routing stay entirely CI-workflow-file driven (docs/api-contract.md Sec3a).",
+  "description": "React frontend for the SentinelGate dashboard backend (dashboard/api.py). Views: scan history, evidence-report detail, pending human reviews, realtime analytics, and config (vendor/API-key registry + read-only guardrail-policy view). Scan EXECUTION configuration (target selection, budgets, LLM routing) stays entirely CI-workflow-file driven (docs/api-contract.md Sec3a) -- the config view can only display that, never edit it.",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,8 @@
   },
   "dependencies": {
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "recharts": "^3.2.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",

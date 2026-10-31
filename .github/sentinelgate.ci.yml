@@ -1,0 +1,60 @@
+# .github/sentinelgate.ci.yml -- the target config ci-cd.yml's own sample job points at.
+#
+# NOT a replacement for the repo-root `sentinelgate.yml` (that file stays the canonical
+# zero-config/local-Ollama example -- unmodified by this task, and another task may be
+# actively editing it) -- this is a SEPARATE, CI-specific config, because a GitHub-hosted
+# `ubuntu-latest` runner has no local Ollama to fall back to and this repo's own
+# `guardrails/default_config.json` now enables cloud opt-in ONLY for `provider=openai` with
+# `cloud_opt_in.scope=planning_and_raw_content` (read in full before writing this -- confirmed
+# live, inside the built image, via `api.main.GUARDRAIL_CONFIG['llm_routing']['cloud_opt_in']`,
+# see this task's final response). `agents/base.py`'s own adaptive-investigation LLM calls are
+# ALWAYS routed through `guardrails.llm_routing.route_content(..., "raw_hostile_content", ...)`
+# (confirmed by grep, not assumed) -- that tier requires the REQUEST to independently also carry
+# `scope: planning_and_raw_content` + `raw_content_tradeoff_acknowledged: true`, not just a
+# non-local `provider`. The repo-root `sentinelgate.yml` sets neither, so pointing this workflow
+# at it with only a `--llm-provider openai` override would still send every real
+# exploit-generation call to local Ollama -- unreachable here -- not to the cloud key this
+# workflow actually provisions. This file supplies both, so the CLI's own `--llm-provider openai`
+# / `--llm-api-key-env` overrides (from action.yml's inputs) layer onto a config that already
+# satisfies the REQUEST side of that tier too.
+#
+# `raw_content_tradeoff_acknowledged_at` is deliberately NOT set here -- cli.py (read in full for
+# this task) auto-stamps the real current UTC time onto this exact field whenever
+# `raw_content_tradeoff_acknowledged=true` is set but no explicit timestamp is already present
+# (api/openapi.yaml's own LlmConfig requires a real, non-synthesized value here; this invocation
+# is genuinely when that acknowledgment is being exercised).
+
+target:
+  ref: ./sandbox/juice-shop/docker-compose.fragment.yml
+  name: "OWASP Juice Shop (CI demo)"
+
+vuln_classes:
+  - sqli
+  - xss
+  - rce
+  - upload_traversal
+
+llm:
+  provider: openai # must match guardrails/default_config.json's cloud_opt_in.provider exactly --
+  # guardrails.llm_routing.route_content rejects (422) a provider that does not match the
+  # deployed policy's own configured provider, not just "any non-local one". anthropic would
+  # 422 against this repo's current default policy.
+  api_key_env: SENTINELGATE_OPENAI_API_KEY # name only -- the real secret is wired through
+  # ci-cd.yml's own env:/secrets: (never written here); see action.yml's `llm-api-key-env` input
+  # doc for why this is a name, never a value.
+  scope: planning_and_raw_content
+  raw_content_tradeoff_acknowledged: true
+
+# Same budget the repo-root sentinelgate.yml documents as this product's own default -- ci-cd.yml's
+# own `timeout-minutes` is sized around this exact number (see that file's header comment).
+budget:
+  max_steps: 80
+  max_tokens: 220000
+  max_wall_clock_seconds: 2400
+
+confidence_threshold: 0.7
+confidence_review_floor: 0.05
+
+# No dashboard_report_url here -- this is a standalone CI demo with no dashboard backend
+# running alongside it (action.yml's own `dashboard-report-url` input, left unset by this
+# workflow's `with:` block, already skips reporting cleanly when empty).

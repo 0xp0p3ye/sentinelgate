@@ -67,7 +67,20 @@ def test_default_config_matches_every_documented_default():
         "ml_classifier_enabled": False,
     }
     assert resolved["llm_routing"]["default_provider"] == "local"
-    assert resolved["llm_routing"]["cloud_opt_in"]["enabled"] is False
+    # cloud_opt_in.enabled is a deliberate non-default here (owner choice, not a schema
+    # default) -- a GitHub-hosted runner has no local Ollama to fall back to, so the real
+    # default_config.json opts in to planning_and_raw_content cloud routing out of the box.
+    # Every value below is pinned exactly, not just enabled -- a schema `default` keyword is
+    # annotation-only (POLICY.md Sec8) and does not substitute itself, so this is the one place
+    # that proves the file itself, not just the schema, actually carries these values.
+    assert resolved["llm_routing"]["cloud_opt_in"] == {
+        "enabled": True,
+        "provider": "openai",
+        "api_key_env": "SENTINELGATE_OPENAI_API_KEY",
+        "scope": "planning_and_raw_content",
+        "raw_content_tradeoff_acknowledged": True,
+        "pricing_usd_per_million": {"input": 0.0, "output": 0.0},
+    }
 
 
 # --- default resolution (POLICY.md Sec8) -------------------------------
