@@ -32,4 +32,13 @@ docker-compose.override.yaml
 # sandboxed-target traffic). See that file's own comment on the mitmproxy `volumes:` entry and
 # README.md's "Running the full stack" section for the SENTINELGATE_FLOWS_ROOT this must match.
 .sentinelgate/
-evaluation/results/*.json
+evaluation/results/
+
+# Local env overrides (Vite dashboard/frontend + Next.js dashboard/frontend-v2) --
+# dev-only pointers like VITE_API_BASE / NEXT_PUBLIC_API_BASE, never committed.
+.env.local
+.env.*.local
+
+# Next.js build output (dashboard/frontend-v2)
+.next/
+dashboard/frontend-v2/.next/

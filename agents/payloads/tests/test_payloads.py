@@ -299,6 +299,20 @@ def test_upload_traversal_zip_slip_evaluate_real_logic() -> None:
     assert template.success_criteria.evaluate(miss) is False
 
 
+def test_juiceshop_upload_type_bypass_accepts_204_no_content() -> None:
+    # ARCHITECTURE_REVIEW.md Sec5.1: Juice Shop's real upload-acceptance endpoint returns
+    # 204 No Content on success, not 200/201. Before the fix the template's accepted
+    # status_codes were (200, 201), so a genuinely successful upload -- independently confirmed
+    # by Juice Shop's own challenge tracker flipping "Upload Type" to solved -- was scored
+    # not_exploitable. 204 is now accepted; a rejection/other status still must not count.
+    template = next(t for t in get_payloads("upload_traversal") if t.name == "juiceshop_upload_type_bypass")
+    assert template.success_criteria.evaluate({"http_response": {"status_code": 204, "body": ""}}) is True
+    assert template.success_criteria.evaluate({"http_response": {"status_code": 200, "body": ""}}) is True
+    assert template.success_criteria.evaluate({"http_response": {"status_code": 201, "body": ""}}) is True
+    assert template.success_criteria.evaluate({"http_response": {"status_code": 403, "body": "Forbidden"}}) is False
+    assert template.success_criteria.evaluate({"http_response": {"status_code": 404, "body": ""}}) is False
+
+
 def test_upload_traversal_lfi_combo_evaluate_real_logic() -> None:
     template = next(
         t for t in get_payloads("upload_traversal") if t.name == "dvwa_lfi_traversal_read_planted_canary"

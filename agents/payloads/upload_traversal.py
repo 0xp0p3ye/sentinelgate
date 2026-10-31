@@ -123,8 +123,14 @@ PAYLOADS: list[PayloadTemplate] = [
             "Juice Shop's 'Upload Type' challenge: a file with neither a "
             ".pdf nor .zip extension is nonetheless ACCEPTED (2xx), "
             "proving the extension restriction is enforced incompletely "
-            "(e.g. client-side only, or an incomplete server-side check).",
-            status_codes=(200, 201),
+            "(e.g. client-side only, or an incomplete server-side check). "
+            "204 is included because Juice Shop's real upload-acceptance "
+            "endpoint returns 204 No Content on success (confirmed live "
+            "against v20.3.0 via the mitmproxy flow log) -- omitting it "
+            "scored a genuinely successful upload, independently confirmed "
+            "by Juice Shop's own challenge tracker, as not_exploitable "
+            "(ARCHITECTURE_REVIEW.md Sec5.1).",
+            status_codes=(200, 201, 204),
         ),
         cwe="CWE-434",
         description="Unrestricted file upload via the complaint-attachment endpoint.",

@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import copy
+import json
 import os
 import re
 import socket
@@ -598,6 +599,120 @@ def test_get_scan_invalid_uuid_returns_422_not_500(make_client):
     client, fake_conn = make_client(responses=[])
     r = client.get("/scans/not-a-uuid")
     assert r.status_code == 422
+    assert fake_conn.calls == []
+
+
+# ============================================================================
+# GET /scans/{scan_id}/trace -- "model thinking" visibility (APPENDED BY A
+# LATER TASK). Entirely independent of Postgres -- every test below asserts
+# `fake_conn.calls == []` to prove that directly, not just by inspection of
+# the route's own lack of `Depends(get_conn)`.
+# ============================================================================
+
+
+def test_get_scan_trace_200_returns_file_content_verbatim(make_client, tmp_path, monkeypatch):
+    monkeypatch.setenv("SENTINELGATE_TRACE_DIR", str(tmp_path))
+    scan_id = uuid.uuid4()
+    payload = {
+        "scan_id": str(scan_id),
+        "agent_run_results": [{"vuln_class": "sqli", "transcript": [{"role": "system", "content": "x"}]}],
+        "agent_errors": [],
+        "finding_outcomes": [],
+    }
+    (tmp_path / f"{scan_id}.json").write_text(json.dumps(payload))
+
+    client, fake_conn = make_client(responses=[])
+    r = client.get(f"/scans/{scan_id}/trace")
+
+    assert r.status_code == 200
+    assert r.json() == payload
+    assert fake_conn.calls == []
+
+
+def test_get_scan_trace_passes_through_internal_error_shape_unchanged(make_client, tmp_path, monkeypatch):
+    """report_builder.persist_agent_trace has TWO real producers (see
+    orchestrator/graph.py): the normal per-agent-results shape (above) and
+    build_internal_error_report's simpler {scan_id, error} shape for a scan
+    that failed before any agent ever ran. This endpoint must not assume
+    either shape -- it passes whatever is on disk through unchanged."""
+    monkeypatch.setenv("SENTINELGATE_TRACE_DIR", str(tmp_path))
+    scan_id = uuid.uuid4()
+    payload = {"scan_id": str(scan_id), "error": "graph construction/invocation raised: RuntimeError: boom"}
+    (tmp_path / f"{scan_id}.json").write_text(json.dumps(payload))
+
+    client, fake_conn = make_client(responses=[])
+    r = client.get(f"/scans/{scan_id}/trace")
+
+    assert r.status_code == 200
+    assert r.json() == payload
+    assert fake_conn.calls == []
+
+
+def test_get_scan_trace_404_when_file_missing_in_existing_directory(make_client, tmp_path, monkeypatch):
+    monkeypatch.setenv("SENTINELGATE_TRACE_DIR", str(tmp_path))  # directory exists, is empty
+    client, fake_conn = make_client(responses=[])
+
+    r = client.get(f"/scans/{uuid.uuid4()}/trace")
+
+    assert r.status_code == 404
+    assert r.json()["code"] == "not_found"
+    assert fake_conn.calls == []
+
+
+def test_get_scan_trace_404_when_trace_directory_itself_does_not_exist(make_client, tmp_path, monkeypatch):
+    """No scan has ever finished yet in a brand-new deployment -- agent_traces/ itself may not
+    exist at all. Must still 404 cleanly, not 500."""
+    monkeypatch.setenv("SENTINELGATE_TRACE_DIR", str(tmp_path / "never-created"))
+    client, fake_conn = make_client(responses=[])
+
+    r = client.get(f"/scans/{uuid.uuid4()}/trace")
+
+    assert r.status_code == 404
+    assert r.json()["code"] == "not_found"
+    assert fake_conn.calls == []
+
+
+def test_get_scan_trace_invalid_uuid_returns_422_not_500(make_client):
+    client, fake_conn = make_client(responses=[])
+    r = client.get("/scans/not-a-uuid/trace")
+    assert r.status_code == 422
+    assert fake_conn.calls == []
+
+
+def test_get_scan_trace_500_when_file_is_corrupted_json(make_client, tmp_path, monkeypatch):
+    monkeypatch.setenv("SENTINELGATE_TRACE_DIR", str(tmp_path))
+    scan_id = uuid.uuid4()
+    (tmp_path / f"{scan_id}.json").write_text("{not valid json")
+
+    client, fake_conn = make_client(responses=[])
+    r = client.get(f"/scans/{scan_id}/trace")
+
+    assert r.status_code == 500
+    assert fake_conn.calls == []
+
+
+def test_get_scan_trace_resolves_relative_trace_dir_against_repo_root_not_cwd(make_client, tmp_path, monkeypatch):
+    """_resolve_trace_path's own documented deliberate difference from
+    report_builder.persist_agent_trace: a RELATIVE SENTINELGATE_TRACE_DIR
+    resolves against this module's REPO_ROOT, never against whatever this
+    test process's cwd happens to be. Patches api.REPO_ROOT itself (never
+    touches the real repository tree) to prove exactly that resolution,
+    not merely that an absolute path works."""
+    monkeypatch.setattr(api, "REPO_ROOT", tmp_path)
+    monkeypatch.setenv("SENTINELGATE_TRACE_DIR", "relative-traces")
+    monkeypatch.chdir(tmp_path.parent)  # prove cwd is NOT what this resolves against
+
+    scan_id = uuid.uuid4()
+    real_dir = tmp_path / "relative-traces"
+    real_dir.mkdir()
+    payload = {"scan_id": str(scan_id), "agent_run_results": [], "agent_errors": [], "finding_outcomes": []}
+    (real_dir / f"{scan_id}.json").write_text(json.dumps(payload))
+
+    client, fake_conn = make_client(responses=[])
+    r = client.get(f"/scans/{scan_id}/trace")
+
+    assert r.status_code == 200
+    assert r.json() == payload
     assert fake_conn.calls == []
 
 

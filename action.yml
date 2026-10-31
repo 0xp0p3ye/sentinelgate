@@ -45,6 +45,14 @@ inputs:
     description: "Where to POST the evidence report (see api/dashboard_post.schema.json). Leave empty to skip reporting."
     required: false
     default: ""
+  extra-env-vars:
+    description: "Comma-separated list of ADDITIONAL env var NAMES (never values) to forward into the container, each via its own `docker run -e NAME`. For a BYOK deployment that reads more than one named secret at call time (e.g. a shared rotation pool across several keys) -- llm-api-key-env alone only forwards the one name it is set to."
+    required: false
+    default: ""
+  flows-root:
+    description: "Host path to the mitmproxy flow-log directory (docker-compose.yml's mitmproxy service bind-mounts /flows here) to make visible inside the container. Leave empty to run without flow-log telemetry (most non-exploit-confirmed findings will land as inconclusive rather than a confirmed not_exploitable -- see docs/api-contract.md)."
+    required: false
+    default: ""
   fail-on-inconclusive:
     description: "Kept for documentation/clarity only — this is NOT actually optional. inconclusive always fails the step (exit 2), per docs/api-contract.md Sec4's fail-closed rule. Setting this to 'false' has no effect and is rejected at the shell-script level below, so a workflow author cannot silently weaken the gate by misreading this input."
     required: false
@@ -93,6 +101,44 @@ runs:
           ARGS+=(--dashboard-report-url "${{ inputs.dashboard-report-url }}")
         fi
 
+        DOCKER_ENV_ARGS=()
+        if [ -n "${{ inputs.llm-api-key-env }}" ]; then
+          # Guarded by -n: an earlier version of this line always passed
+          # `-e "${{ inputs.llm-api-key-env }}"` unconditionally, which became the
+          # invalid `docker run -e ""` (exit 125) whenever llm-provider was left at its
+          # zero-config "local" default and this input was never set. Found, not assumed --
+          # see this task's final report.
+          DOCKER_ENV_ARGS+=(-e "${{ inputs.llm-api-key-env }}")
+        fi
+        if [ -n "${{ inputs.extra-env-vars }}" ]; then
+          # Comma-separated NAMES only -- each becomes its own `-e NAME` (no `=value`), so
+          # docker forwards whatever that name is already set to in THIS step's own shell
+          # environment (a workflow sets it via a normal `env:` block reading a repo secret,
+          # same as llm-api-key-env's target already does). This action never sees a value,
+          # only the names a caller supplies.
+          IFS=',' read -ra EXTRA_VARS <<< "${{ inputs.extra-env-vars }}"
+          for VAR_NAME in "${EXTRA_VARS[@]}"; do
+            VAR_NAME="$(echo "$VAR_NAME" | xargs)" # trim incidental whitespace around commas
+            if [ -n "$VAR_NAME" ]; then
+              DOCKER_ENV_ARGS+=(-e "$VAR_NAME")
+            fi
+          done
+        fi
+
+        DOCKER_MOUNT_ARGS=()
+        if [ -n "${{ inputs.flows-root }}" ]; then
+          # Bind-mounts the SAME host directory mitmproxy's own container already writes
+          # JSONL flow records into (docker-compose.yml's mitmproxy service) into THIS
+          # container too, at a fixed, container-side path -- then points
+          # SENTINELGATE_FLOWS_ROOT (api/main.py's FLOWS_ROOT_ENV) at that container-side
+          # path, not the host path, since this process is reading it from inside its own
+          # container's filesystem view. Previously there was no mechanism to do this at
+          # all, so a containerized run could never read flow-log telemetry -- found and
+          # fixed, not a pre-existing feature; see this task's final report.
+          DOCKER_MOUNT_ARGS+=(-v "${{ inputs.flows-root }}:/sentinelgate-flows")
+          DOCKER_ENV_ARGS+=(-e "SENTINELGATE_FLOWS_ROOT=/sentinelgate-flows")
+        fi
+
         # Image tag is a placeholder pending the Dockerfile/CLI packaging
         # phase of this build — the orchestrator/CLI (cli.py) this image
         # wraps does not exist on disk yet as of this file's authoring.
@@ -102,7 +148,8 @@ runs:
           --network host \
           -v "$PWD:/workspace" -w /workspace \
           -v "$RUNNER_TEMP:$RUNNER_TEMP" \
-          -e "${{ inputs.llm-api-key-env }}" \
+          "${DOCKER_MOUNT_ARGS[@]}" \
+          "${DOCKER_ENV_ARGS[@]}" \
           ghcr.io/sentinelgate/sentinelgate:latest "${ARGS[@]}"
         EXIT_CODE=$?
         set -e

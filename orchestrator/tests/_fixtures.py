@@ -97,11 +97,16 @@ def make_agent_run_result(
     http_calls: Optional[list[HttpCallRecord]] = None,
     verdict_hint: str = "inconclusive",
     confidence_hint: float = 0.0,
+    transcript: Optional[list[dict[str, Any]]] = None,
 ) -> AgentRunResult:
     """A hand-built ``AgentRunResult`` -- for unit-testing ``orchestrator.graph.verify_and_aggregate``
     directly, without needing a real (or even fake-LLM-backed) ``ExploitAgent.run()`` call. Every
     field matches ``agents/base.py``'s real ``AgentRunResult``/``HttpCallRecord`` shape exactly
     (read directly from that file, not guessed).
+
+    ``transcript`` defaults to ``[]``, same as every pre-existing call site got before this
+    parameter existed -- passed explicitly only by the new "model thinking" trace tests that need
+    a specific, known transcript shape to assert against (see test_graph.py).
     """
     return AgentRunResult(
         vuln_class=vuln_class,
@@ -118,5 +123,5 @@ def make_agent_run_result(
         budget_usage={"steps_used": 0, "tokens_used": 0, "wall_clock_seconds_used": 0.0, "spend_usd_used": 0.0},
         stopped_reason=stopped_reason,
         inconclusive_reason=inconclusive_reason,
-        transcript=[],
+        transcript=list(transcript) if transcript is not None else [],
     )

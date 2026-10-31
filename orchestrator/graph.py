@@ -826,6 +826,28 @@ def _agent_run_result_to_dict(result: AgentRunResult) -> dict[str, Any]:
     schema-bound evidence report itself). Deliberately hand-rolled rather than
     ``dataclasses.asdict`` so a future ``AgentRunResult`` field that is not itself trivially
     serializable (e.g. anything callable) cannot break trace persistence.
+
+    ``transcript`` ("model thinking" visibility -- a later task's own brief): ``agents.base.
+    ExploitAgent.run()`` already builds ``AgentRunResult.transcript`` as the real phase-2
+    tool-calling message history (system prompt, RAG/baseline observations, every assistant
+    message INCLUDING its ``tool_calls``, every ``role="tool"`` result, every re-prompt nudge) --
+    that field already existed before this task; the actual gap closed HERE is that this
+    function, the one boundary between an in-memory ``AgentRunResult`` and the persisted
+    ``agent_traces/<scan_id>.json`` file, was silently dropping it. Nothing in ``agents/base.py``
+    was changed to do this -- see that module's own docstring/this task's final write-up for why
+    that heavily-tested, security-sensitive module did not need to be touched at all.
+
+    Safe to persist verbatim, not merely convenient: every transcript entry is the EXACT dict
+    object ``agents.base.ExploitAgent.run()`` also appended to the real ``messages`` list it sent
+    to the LLM (same list, same references -- confirmed by reading that loop), so any untrusted
+    content inside it (an HTTP response body, a RAG chunk) already went through
+    ``guardrails.prompt_injection.wrap_observation`` BEFORE it ever reached either list --
+    persisting ``transcript`` cannot bypass or duplicate-unwrap that wrapping, because there is
+    no unwrapped form anywhere in this object to begin with; it only ever holds what the model
+    itself was actually shown. ``getattr(..., "transcript", None) or []`` defends only against a
+    hypothetical non-``AgentRunResult`` ``AgentLike`` result stand-in that predates this field
+    (every real caller/test fixture already supplies it -- see ``orchestrator/tests/_fixtures.py``
+    ``make_agent_run_result``), never because a real run can omit it.
     """
     return {
         "vuln_class": result.vuln_class,
@@ -850,4 +872,5 @@ def _agent_run_result_to_dict(result: AgentRunResult) -> dict[str, Any]:
         "budget_usage": result.budget_usage,
         "stopped_reason": result.stopped_reason,
         "inconclusive_reason": result.inconclusive_reason,
+        "transcript": list(getattr(result, "transcript", None) or []),
     }

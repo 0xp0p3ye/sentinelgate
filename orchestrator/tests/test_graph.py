@@ -14,8 +14,10 @@ Run: python3 -m pytest orchestrator/tests/test_graph.py -v
 """
 from __future__ import annotations
 
+import json
 import tempfile
 import threading
+import types
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -816,3 +818,114 @@ def test_run_scan_without_dom_checker_preserves_prior_behavior(tmp_path):
     problems = report_builder.validate_evidence_report(report)
     assert problems == [], problems
     assert report["gate_verdict"] == "pass"
+
+
+# ---------------------------------------------------------------------------
+# "Model thinking" visibility: AgentRunResult.transcript (agents/base.py, pre-existing and
+# UNCHANGED by this task) making it through _agent_run_result_to_dict into the persisted
+# agent_traces/<scan_id>.json file. See that function's own docstring for why agents/base.py
+# itself needed no change at all -- the gap was purely this one serialization boundary.
+# ---------------------------------------------------------------------------
+
+
+def test_agent_run_result_to_dict_includes_transcript_verbatim():
+    """The literal fix for this task's brief ("no messages ... ever gets persisted anywhere"):
+    AgentRunResult.transcript already existed; only this function was dropping it.
+    """
+    fake_transcript = [
+        {"role": "system", "content": "you are a security tester"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call-1", "type": "function", "function": {"name": "finish", "arguments": "{}"}}
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "name": "finish",
+            "content": '{"observation_type": "finished"}',
+        },
+    ]
+    result = make_agent_run_result(
+        vuln_class="sqli", target_id="juice-shop", scan_id="scan-transcript", transcript=fake_transcript
+    )
+
+    serialized = graph._agent_run_result_to_dict(result)
+
+    assert serialized["transcript"] == fake_transcript
+    # A defensive copy, not the same list object -- mutating the caller's own list afterward must
+    # never silently change what was already handed to report_builder.persist_agent_trace.
+    assert serialized["transcript"] is not result.transcript
+
+
+def test_agent_run_result_to_dict_defaults_missing_transcript_to_empty_list():
+    """Defense-in-depth only (see this function's own docstring): a duck-typed AgentLike result
+    stand-in that genuinely has no ``transcript`` attribute must not crash trace persistence --
+    every REAL AgentRunResult always has one (it is a required dataclass field with no default),
+    so this scenario cannot occur with a real agent run; this only proves the fallback itself.
+    """
+    stand_in = types.SimpleNamespace(
+        vuln_class="sqli",
+        agent_id="sqli-static-agent",
+        agent_type="static",
+        target_id="juice-shop",
+        scan_id="scan-x",
+        summary="no transcript attribute at all",
+        affected_endpoint=None,
+        agent_self_report=types.SimpleNamespace(verdict_hint="inconclusive", confidence_hint=0.0, rationale="x"),
+        http_calls=[],
+        budget_usage={},
+        stopped_reason="finished_by_agent",
+        inconclusive_reason=None,
+    )
+
+    serialized = graph._agent_run_result_to_dict(stand_in)
+
+    assert serialized["transcript"] == []
+
+
+def test_run_scan_persists_the_real_phase2_transcript_to_the_trace_file(tmp_path):
+    """End-to-end: the real ``agents.base.ExploitAgent.run()`` phase-2 loop (FakeLlmClient
+    immediately calling finish()) produces a real transcript, and this proves it actually lands
+    in the on-disk ``agent_traces/<scan_id>.json`` file ``run_scan`` writes -- not merely in the
+    in-memory ``AgentRunResult`` the two unit tests above already cover directly.
+    """
+    scan_id = str(uuid.uuid4())
+    templates = get_payloads_for_target("sqli", "juice-shop")
+    records = [
+        make_flow_record(
+            scan_id=scan_id, vuln_class="sqli", payload_id=t.name, target_id="juice-shop",
+            url=f"http://juice-shop:3000/x?p={t.name}", status_code=200, response_body_ref=None,
+        )
+        for t in templates
+    ]
+    write_flow_log(tmp_path, scan_id, records)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="nothing interesting here")
+
+    trace_dir = tmp_path / "traces"
+    report = graph.run_scan(
+        _params(scan_id=scan_id),
+        agent_builder=lambda vc: _sqli_agent(handler),
+        flows_root=str(tmp_path),
+        trace_dir=str(trace_dir),
+    )
+    assert report["agent_trace_ref"].endswith(f"{scan_id}.json")
+
+    trace = json.loads((trace_dir / f"{scan_id}.json").read_text())
+    [agent_entry] = trace["agent_run_results"]
+    transcript = agent_entry["transcript"]
+    assert transcript, "the real ExploitAgent.run() phase-2 loop must have produced a non-empty transcript"
+
+    assistant_messages = [m for m in transcript if m["role"] == "assistant"]
+    assert assistant_messages, "expected at least one assistant turn in the transcript"
+    finish_calls = [
+        tc for m in assistant_messages for tc in m.get("tool_calls", []) if tc["function"]["name"] == "finish"
+    ]
+    assert finish_calls, "FakeLlmClient was scripted to call finish() -- the transcript must record that call"
+
+    tool_messages = [m for m in transcript if m["role"] == "tool"]
+    assert tool_messages, "expected at least one tool-role result message in the transcript"

@@ -106,6 +106,18 @@ export function getScan(scanId) {
   return request(`/scans/${encodeURIComponent(scanId)}`);
 }
 
+/**
+ * GET /scans/{scan_id}/trace -- the recorded LLM tool-calling transcript for
+ * this scan's agents (dashboard/api.py, appended by the same later task that
+ * added AgentTrace.jsx). A 404 ApiError is the EXPECTED, normal shape for any
+ * scan that predates this field, or whose trace was never written for some
+ * other reason -- callers should treat `err.status === 404` as "no trace
+ * recorded", never as an unexpected failure to surface as a generic error.
+ */
+export function getScanTrace(scanId) {
+  return request(`/scans/${encodeURIComponent(scanId)}/trace`);
+}
+
 /** GET /reports/by-build?commit_sha=&image_digest= -- full report by build. */
 export function getReportByBuild({ commitSha, imageDigest } = {}) {
   const params = new URLSearchParams();

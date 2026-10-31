@@ -17,6 +17,12 @@ exact /reviews* contract):
                               standard, harmless to include).
   GET  /scans              -- paginated scan history.
   GET  /scans/{scan_id}    -- one scan's own status + (if stored) its report.
+  GET  /scans/{scan_id}/trace -- APPENDED BY A LATER TASK ("model thinking"
+                              visibility): the recorded LLM tool-calling
+                              transcript for this scan's agents, if one was
+                              recorded -- see that endpoint's own docstring.
+                              404s cleanly for a scan that predates this
+                              field. Independent of Postgres entirely.
   GET  /reports/by-build    -- full evidence report by commit_sha/image_digest
                               (the "recheck" read path, docs/api-contract.md
                               Sec3a -- a GET against stored state, never a
@@ -534,6 +540,118 @@ async def get_scan_endpoint(
     if detail is None:
         raise HTTPException(status_code=404, detail=f"no scan found with id '{scan_id}'")
     return detail
+
+
+# ============================================================================
+# GET /scans/{scan_id}/trace -- the recorded LLM tool-calling transcript.
+#
+# APPENDED BY A LATER TASK ("model thinking" visibility): reads
+# agent_traces/<scan_id>.json (orchestrator/report_builder.py's
+# persist_agent_trace -- the SAME documented-placeholder local-filesystem
+# store that module already writes; this is its first read-side
+# counterpart anywhere in this codebase). Deliberately independent of
+# Postgres (no Depends(get_conn)) -- a trace file can exist even for a
+# scan_id this dashboard's own DB has never heard of (ingest not yet
+# landed, or a DB that was reset/pointed elsewhere), and this endpoint's
+# only job is "does this exact file exist, and is it valid JSON" -- it
+# must never block on an unrelated dependency to answer that.
+#
+# PATH SAFETY, stated plainly: the file path below is built ONLY from
+# `scan_id` (typed uuid.UUID on the route -- FastAPI/Pydantic rejects
+# anything that is not a well-formed UUID before this function body ever
+# runs, and uuid.UUID's own str() always renders the canonical, lowercase,
+# hyphenated form regardless of the input's case/representation, so the
+# resulting filename can never contain a path separator or a ".."
+# segment) plus this trace dir -- NEVER from a stored report's own
+# `agent_trace_ref` string. That field is only `uri-reference`-FORMATTED
+# in api/evidence_report.schema.json, and this file's own module
+# docstring already flags that format assertion is NOT actually enforced
+# for uri-reference in this environment (no rfc3986-validator installed
+# here); separately, POST /ingest -- the only way a value ever reaches
+# that column -- is itself unauthenticated. Trusting that string as a
+# filesystem path would be an arbitrary-file-read primitive (e.g. a
+# crafted report whose agent_trace_ref reads "../../.env", which holds
+# this project's own GROQ/NVIDIA API keys). Building the path strictly
+# from the UUID-typed route parameter instead closes that off
+# structurally, not by convention -- confirmed directly, not assumed: see
+# this task's own test for a scan_id containing no path-traversal-capable
+# characters by construction.
+# ============================================================================
+
+
+def _resolve_trace_path(scan_id: str) -> Path:
+    """``<trace_dir>/<scan_id>.json`` -- mirrors
+    ``orchestrator.report_builder.persist_agent_trace``'s own ref-building
+    exactly (same env var name, same default directory name, same
+    filename), with one deliberate difference: a RELATIVE trace_dir is
+    resolved against THIS file's own repo root, not against this
+    process's current working directory.
+
+    That difference is a robustness improvement, not a behavior drift:
+    report_builder resolves a relative trace_dir against whatever the
+    ORCHESTRATOR process's cwd happens to be when a scan finishes (that
+    module's own documented convention). This dashboard is a separate,
+    independently-started process -- its own module docstring documents
+    the same "run from the repo root" convention, but nothing enforces
+    that coincidence the way REPO_ROOT (already defined above, already
+    used for this file's own schema loading) does. Resolving against
+    REPO_ROOT is a no-op whenever that documented convention IS followed
+    (REPO_ROOT equals cwd in that case) and strictly safer when it is not.
+
+    Reads SENTINELGATE_TRACE_DIR fresh on every call, deliberately not
+    cached at import time, so a test can set/clear it per case via
+    monkeypatch (matching report_builder's own env-var-read-per-call
+    convention, not this file's module-load-time schema reads).
+    """
+    directory_name = os.environ.get("SENTINELGATE_TRACE_DIR") or "agent_traces"
+    directory = Path(directory_name)
+    if not directory.is_absolute():
+        directory = REPO_ROOT / directory
+    return directory / f"{scan_id}.json"
+
+
+@app.get("/scans/{scan_id}/trace")
+async def get_scan_trace_endpoint(scan_id: uuid.UUID) -> Any:
+    """The recorded LLM tool-calling transcript for this scan, if one was
+    recorded -- the parsed-JSON content of ``agent_traces/<scan_id>.json``,
+    returned verbatim.
+
+    404s cleanly (never a 500, never a crash) when the file does not exist
+    -- true for every scan that predates this field (see
+    ``orchestrator/graph.py``'s own ``_agent_run_result_to_dict``), and for
+    any scan whose trace was never written for an unrelated reason
+    (``report_builder.persist_agent_trace`` is itself documented
+    best-effort: it logs and continues, never fails the scan, if the
+    filesystem write itself fails).
+
+    Returns the file's parsed JSON content UNCHANGED -- this project's own
+    two real producers of this file (``report_builder.persist_agent_trace``'s
+    two call sites in ``orchestrator/graph.py``: the normal
+    per-agent-results shape, and ``build_internal_error_report``'s simpler
+    ``{scan_id, error}`` shape for a scan that failed before any agent ever
+    ran) are BOTH passed through as-is -- this endpoint does not assume
+    either shape or reshape one into the other; the frontend is
+    responsible for handling both (see
+    ``dashboard/frontend/src/components/AgentTrace.jsx``).
+    """
+    trace_path = _resolve_trace_path(str(scan_id))
+    try:
+        raw_text = trace_path.read_text()
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"no agent trace recorded for scan_id '{scan_id}'",
+        )
+    try:
+        return json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        LOGGER.error(
+            "agent trace file for scan_id=%s (%s) is not valid JSON: %s", scan_id, trace_path, exc
+        )
+        raise HTTPException(
+            status_code=500,
+            detail="the stored agent trace file for this scan is corrupted (not valid JSON)",
+        )
 
 
 @app.get("/reports/by-build")

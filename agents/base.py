@@ -325,7 +325,28 @@ class ExploitAgent:
         model = llm_config.get("model")
         base_url = llm_config.get("base_url")
         if decision.provider_used == "local":
-            return OllamaChatClient(model=model or self.ollama_model, base_url=base_url or self.ollama_base_url)
+            # POLICY.md Sec5.1 guarantees the local routing path is "zero-config, zero-cost,
+            # zero-leak": content never leaves the deployment's own trusted local model. A
+            # per-request base_url must not be able to redirect it. guardrails.llm_routing.
+            # route_content only gates on `provider != "local"`, so a request that sets only
+            # llm.base_url while leaving provider at its "local" default is routed "local" with
+            # no destination check at all -- and this factory previously honored that base_url,
+            # shipping every raw target response and RAG document to an arbitrary host while the
+            # evidence report still recorded provider="local" (ARCHITECTURE_REVIEW.md Sec4.1).
+            # The trusted local endpoint is self.ollama_base_url, fixed at construction; reject
+            # any request-supplied base_url that would point somewhere else (fail-closed: the
+            # caller at run()'s phase-2 setup catches this and ends the run as inconclusive, with
+            # phase-1 coverage already sent -- it never silently exfiltrates).
+            if base_url is not None and base_url != self.ollama_base_url:
+                raise RoutingPolicyViolation(
+                    "llm.base_url may not be set to a non-default value on a local-provider "
+                    "request: the local routing path is defined as the deployment's own trusted "
+                    "local model endpoint and cannot be redirected by a per-request base_url, "
+                    "which would defeat POLICY.md Sec5.1's zero-leak local-only guarantee (got "
+                    f"base_url={base_url!r}). Configure a non-default local endpoint at deployment "
+                    "time via the ExploitAgent's ollama_base_url, not in a per-scan request."
+                )
+            return OllamaChatClient(model=model or self.ollama_model, base_url=self.ollama_base_url)
 
         api_key_env = llm_config.get("api_key_env")
         if not api_key_env:
