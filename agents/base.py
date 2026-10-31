@@ -72,6 +72,7 @@ from agents.llm_client import (
     ToolCall,
     build_tool_schemas,
 )
+from agents.llm_pool import SHARED_POOL_SENTINEL_ENV_VAR, build_default_shared_pool_client
 from agents.payloads import PayloadTemplate, RenderedRequest, VULN_CLASSES, generate_canary, render_payload
 from guardrails.budgets import BudgetExceededError, BudgetTracker, StepRetriesExhaustedError
 from guardrails.llm_routing import RoutingDecision, RoutingPolicyViolation, route_content
@@ -332,6 +333,14 @@ class ExploitAgent:
                 f"llm_config.api_key_env is required when the routed provider is "
                 f"{decision.provider_used!r} (api/openapi.yaml LlmConfig)"
             )
+
+        # SHARED_POOL_SENTINEL_ENV_VAR is never a real environment variable -- it is a marker
+        # value for "use the shared Groq/NVIDIA-NIM rotation pool", recognized here before it is
+        # ever handed to os.environ.get(). See agents/llm_pool.py's own docstring for why this
+        # dispatch lives here rather than in that module.
+        if decision.provider_used == "openai" and api_key_env == SHARED_POOL_SENTINEL_ENV_VAR:
+            return build_default_shared_pool_client()
+
         api_key = os.environ.get(api_key_env)
         if not api_key:
             raise ValueError(

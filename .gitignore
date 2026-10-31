@@ -32,3 +32,4 @@ docker-compose.override.yaml
 # sandboxed-target traffic). See that file's own comment on the mitmproxy `volumes:` entry and
 # README.md's "Running the full stack" section for the SENTINELGATE_FLOWS_ROOT this must match.
 .sentinelgate/
+evaluation/results/*.json

@@ -187,6 +187,21 @@ DEFAULT_NVIDIA_NIM_MODEL = "openai/gpt-oss-20b"
 GROQ_POOL_ENV_VARS: tuple[str, ...] = ("GROQ_API_1", "GROQ_API_2", "GROQ_API_3")
 NVIDIA_NIM_POOL_ENV_VAR = "NVIDIA_NIM_API_KEY"
 
+#: RESOLVED 2026-10-31: this module's own docstring originally deferred "wiring this into
+#: agents/base.py's _default_llm_client_factory" to a later integration task, on the grounds that
+#: "use the shared pool instead of one BYOK key" is a deployment decision, not this module's to
+#: make. That deferral was never picked back up -- confirmed live, this task's own session, that a
+#: real cli.py scan with cloud routing enabled still pointed at a single
+#: SENTINELGATE_OPENAI_API_KEY env var that was never set, which would fail every single LLM call
+#: rather than ever reach this pool. Fixing that requires guardrails/default_config.json's
+#: llm_routing.cloud_opt_in.api_key_env to name something agents/base.py's factory recognizes as
+#: "use the pool, not a single key" -- this sentinel is that name. It deliberately matches
+#: guardrails/config.schema.json's existing api_key_env pattern (^[A-Z_][A-Z0-9_]*$) so no schema
+#: change is needed, and is deliberately NOT a real environment variable (nothing ever sets it) --
+#: agents/base.py checks for this exact string BEFORE treating api_key_env as a real env var name
+#: to look up, so it is never passed to os.environ.get().
+SHARED_POOL_SENTINEL_ENV_VAR = "__SENTINELGATE_SHARED_GROQ_NIM_POOL__"
+
 #: Standard OpenAI-compatible rate-limit status. See REQUEST_TOO_LARGE_STATUS_CODE below for the
 #: second, live-verified-on-Groq shape that is ALSO rate-limiting despite a different status.
 RATE_LIMIT_STATUS_CODE = 429

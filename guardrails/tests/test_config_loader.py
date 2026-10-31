@@ -76,7 +76,12 @@ def test_default_config_matches_every_documented_default():
     assert resolved["llm_routing"]["cloud_opt_in"] == {
         "enabled": True,
         "provider": "openai",
-        "api_key_env": "SENTINELGATE_OPENAI_API_KEY",
+        # RESOLVED 2026-10-31: this names agents/llm_pool.py's SHARED_POOL_SENTINEL_ENV_VAR, not
+        # a real env var -- see that module's docstring and agents/base.py's
+        # _default_llm_client_factory. The policy's api_key_env value isn't actually read by
+        # guardrails/llm_routing.route_content() (only .provider is), but it should still tell
+        # the same story as the request-level config, not name a key that was never set.
+        "api_key_env": "__SENTINELGATE_SHARED_GROQ_NIM_POOL__",
         "scope": "planning_and_raw_content",
         "raw_content_tradeoff_acknowledged": True,
         "pricing_usd_per_million": {"input": 0.0, "output": 0.0},

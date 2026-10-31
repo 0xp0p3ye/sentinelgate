@@ -35,7 +35,7 @@
     "cloud_opt_in": {
       "enabled": true,
       "provider": "openai",
-      "api_key_env": "SENTINELGATE_OPENAI_API_KEY",
+      "api_key_env": "__SENTINELGATE_SHARED_GROQ_NIM_POOL__",
       "scope": "planning_and_raw_content",
       "raw_content_tradeoff_acknowledged": true,
       "pricing_usd_per_million": {
