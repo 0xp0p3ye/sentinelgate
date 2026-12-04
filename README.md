@@ -171,6 +171,7 @@ Tests that need a service that isn't running are skipped.
 
 ## Limitations
 
+- Only the bundled practice apps (Juice Shop and DVWA) can be scanned. Your own app needs its own payloads in `agents/payloads/` and an allowlist entry.
 - RCE scans always end as inconclusive, because the verifier cannot yet see files written inside the target.
 - Agents cannot log in, so pages behind a login are not tested.
 - Sandboxing is standard Docker isolation, not a virtual machine.
