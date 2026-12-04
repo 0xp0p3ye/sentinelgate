@@ -1,0 +1,65 @@
+# Demo scan: runs SentinelGate in demo mode (SENTINELGATE_MODE=demo) against the
+# OWASP Juice Shop profile, with no AI keys, Docker or sandbox needed. It
+# publishes the seeded evidence report as a downloadable artifact and writes the
+# gate verdict and findings table to the run summary.
+#
+# This showcases the output a real scan produces. A customer wiring SentinelGate
+# as a *release gate* (see README "Use it in GitHub Actions") lets the scan's
+# exit code fail the build on `block`; here the job stays green and just reports,
+# so this repository's own Actions tab is not permanently red.
+name: SentinelGate demo scan
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run SentinelGate (demo mode)
+        id: scan
+        env:
+          SENTINELGATE_MODE: demo
+          SENTINELGATE_DEMO_DELAY: "0"
+        run: |
+          set +e
+          python cli.py scan --config sentinelgate.yml --output-json latest.json
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          echo "verdict=$(python -c 'import json;print(json.load(open("latest.json"))["gate_verdict"])')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload evidence report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinelgate-report
+          path: latest.json
+
+      - name: Write verdict summary
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          d = json.load(open("latest.json"))
+          print(f"## SentinelGate verdict: `{d['gate_verdict']}`\n")
+          print(f"Target: **{d.get('target_name') or d.get('target_ref','')}** - {len(d['findings'])} findings\n")
+          print("| Vulnerability | Verdict | Confidence | Endpoint |")
+          print("|---|---|---|---|")
+          for f in d["findings"]:
+              print(f"| {f['vuln_class']} | {f['verdict']} | {round(f['confidence']*100)}% | {f.get('affected_endpoint','')} |")
+          PY
