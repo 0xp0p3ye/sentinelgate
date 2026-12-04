@@ -22,17 +22,31 @@ jobs:
           cache: pip
 
       - name: Install dependencies
+        # cli.py's import graph spans every component, so install each
+        # requirements fragment (the set the Dockerfile installs) plus dev tools.
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install \
+            -r requirements.txt \
+            -r agents/requirements.txt \
+            -r api/requirements.txt \
+            -r orchestrator/requirements.txt \
+            -r guardrails/requirements.txt \
+            -r rag/requirements.txt \
+            -r verifier/requirements.txt \
+            -r db/requirements.txt \
+            -r requirements-dev.txt
 
       - name: Run unit tests (no external services)
         # A curated subset that needs neither a database nor Docker: the demo
         # report + mode switch, the CLI exit-code contract, the admin-token
-        # gate, and the RAG vuln-class/schema cross-check.
+        # gate, and the RAG vuln-class/schema cross-check. The real end-to-end
+        # CLI test is deselected: it depends on a local Ollama daemon that a
+        # GitHub runner does not have.
         run: >
           python -m pytest -q
           tests/test_demo_report.py
           tests/test_cli.py
           dashboard/tests/test_auth.py
           rag/tests/test_rag.py
+          --deselect tests/test_cli.py::test_real_cli_end_to_end_against_this_repos_own_sentinelgate_yml_with_no_stack_up

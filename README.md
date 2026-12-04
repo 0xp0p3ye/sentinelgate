@@ -153,7 +153,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt
+      - name: Install SentinelGate
+        run: |
+          pip install \
+            -r requirements.txt -r agents/requirements.txt -r api/requirements.txt \
+            -r orchestrator/requirements.txt -r guardrails/requirements.txt \
+            -r rag/requirements.txt -r verifier/requirements.txt -r db/requirements.txt
       - name: Scan
         id: scan
         env:
