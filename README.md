@@ -49,6 +49,8 @@ cd sentinelgate
 
 The first run takes a few minutes. It creates a Python environment in `.venv`, installs everything, and starts the database and dashboard.
 
+If port 3000 is already in use, run `UI_PORT=3001 ./start.sh` and open that port instead.
+
 Open **http://localhost:3000**. The Config page asks for an admin token, which you can print with:
 
 ```bash

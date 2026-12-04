@@ -6,7 +6,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 STATE=.sentinelgate
 SECRETS=$STATE/dashboard_secrets.env
 API_URL=http://localhost:8090
-UI_URL=http://localhost:3000/dashboard/scans
+UI_PORT=${UI_PORT:-3000}
+UI_URL=http://localhost:$UI_PORT/dashboard/scans
 
 usage() {
   cat <<'TXT'
@@ -19,11 +20,14 @@ TXT
 }
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
-healthy() { curl -sf -o /dev/null --max-time 20 "$1"; }
+healthy() { # url [text the page must contain]
+  local body
+  body=$(curl -sf --max-time 20 "$1") && [[ $body == *"${2:-}"* ]]
+}
 
-wait_for() { # name url log
+wait_for() { # name url log [text]
   for _ in $(seq 60); do
-    healthy "$2" && return
+    healthy "$2" "${4:-}" && return
     sleep 2
   done
   fail "$1 did not start. See $3"
@@ -58,6 +62,7 @@ PY
 
 up() {
   setup
+  export DASHBOARD_CORS_ORIGINS=${DASHBOARD_CORS_ORIGINS:-http://localhost:$UI_PORT}
   docker compose up -d --wait postgres
   if ! healthy "$API_URL/scans?limit=1"; then
     nohup .venv/bin/python -m uvicorn dashboard.api:app --host 127.0.0.1 --port 8090 \
@@ -65,12 +70,14 @@ up() {
     echo $! >"$STATE/backend.pid"
     wait_for "Dashboard backend" "$API_URL/scans?limit=1" "$STATE/logs/backend.log"
   fi
-  if ! healthy "$UI_URL"; then
+  if ! healthy "$UI_URL" SentinelGate; then
+    ! curl -s -o /dev/null --max-time 20 "http://localhost:$UI_PORT" ||
+      fail "port $UI_PORT is used by another program. Stop it, or run: UI_PORT=3001 ./start.sh"
     [ -d dashboard/frontend/node_modules ] || (cd dashboard/frontend && npm ci)
-    (cd dashboard/frontend && exec nohup node_modules/.bin/next dev -p 3000) \
+    (cd dashboard/frontend && exec nohup node_modules/.bin/next dev -p "$UI_PORT") \
       >"$STATE/logs/frontend.log" 2>&1 &
     echo $! >"$STATE/frontend.pid"
-    wait_for "Dashboard UI" "$UI_URL" "$STATE/logs/frontend.log"
+    wait_for "Dashboard UI" "$UI_URL" "$STATE/logs/frontend.log" SentinelGate
   fi
   echo "Dashboard:   $UI_URL"
   echo "Admin token: run  grep ADMIN_TOKEN $SECRETS"
@@ -87,7 +94,7 @@ scan() {
 
 status() {
   healthy "$API_URL/scans?limit=1" && echo "backend: running" || echo "backend: stopped"
-  healthy "$UI_URL" && echo "UI:      running" || echo "UI:      stopped"
+  healthy "$UI_URL" SentinelGate && echo "UI:      running" || echo "UI:      stopped"
   docker compose ps
 }
 
