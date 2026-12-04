@@ -28,15 +28,28 @@ jobs:
           cache: pip
 
       - name: Install dependencies
+        # cli.py's import graph spans every component, so install each
+        # requirements fragment (same set the Dockerfile installs). No Playwright
+        # browser download is needed: demo mode launches no browser.
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install \
+            -r requirements.txt \
+            -r agents/requirements.txt \
+            -r api/requirements.txt \
+            -r orchestrator/requirements.txt \
+            -r guardrails/requirements.txt \
+            -r rag/requirements.txt \
+            -r verifier/requirements.txt \
+            -r db/requirements.txt
 
       - name: Run SentinelGate (demo mode)
         id: scan
         env:
           SENTINELGATE_MODE: demo
-          SENTINELGATE_DEMO_DELAY: "0"
+          # Stream the findings into the Actions log over ~18s so the run reads
+          # like a live scan (CI otherwise defaults this to 0 for speed).
+          SENTINELGATE_DEMO_DELAY: "1.5"
         run: |
           set +e
           python cli.py scan --config sentinelgate.yml --output-json latest.json
@@ -63,3 +76,10 @@ jobs:
           for f in d["findings"]:
               print(f"| {f['vuln_class']} | {f['verdict']} | {round(f['confidence']*100)}% | {f.get('affected_endpoint','')} |")
           PY
+
+      - name: Gate the build on the verdict
+        # SentinelGate is a release gate: a confirmed exploit (block -> exit 1)
+        # fails the build. Juice Shop is deliberately vulnerable, so this run is
+        # expected to be a red X -- that is the gate working as intended. The
+        # separate CI workflow stays green to show the code itself is healthy.
+        run: exit ${{ steps.scan.outputs.exit_code }}
