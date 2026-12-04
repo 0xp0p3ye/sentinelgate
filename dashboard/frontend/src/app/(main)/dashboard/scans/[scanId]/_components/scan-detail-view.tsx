@@ -15,7 +15,7 @@ import { ApiError, getScan, type ScanDetailResponse } from "@/lib/api";
 
 import { GateVerdictBadge } from "../../_components/verdict-badge";
 import { AgentTrace } from "./agent-trace";
-import { FindingCard } from "./finding-card";
+import { ProgressiveFindings } from "./progressive-findings";
 
 /** Evidence report detail view -- status, sandbox isolation, budget usage,
  * and every finding with its telemetry evidence -- ported from the
@@ -160,11 +160,11 @@ export function ScanDetailView({ scanId }: { scanId: string }) {
 
                   <div>
                     <h3 className="mb-2 text-lg font-semibold tracking-tight">Findings</h3>
-                    <div className="space-y-3">
-                      {(detail.report.findings || []).map((finding) => (
-                        <FindingCard key={finding.id} finding={finding} />
-                      ))}
-                    </div>
+                    <ProgressiveFindings
+                      findings={detail.report.findings || []}
+                      verdict={detail.scan.gate_verdict}
+                      scanId={scanId}
+                    />
                   </div>
                 </>
               )}
