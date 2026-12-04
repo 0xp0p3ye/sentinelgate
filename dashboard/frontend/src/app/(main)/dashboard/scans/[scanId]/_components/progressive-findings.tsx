@@ -12,28 +12,18 @@ import { FindingCard } from "./finding-card";
 // Reveals findings one at a time so opening a scan reads like a live run: the
 // exploit agents "confirm" each finding in turn, then the gate verdict lands.
 // It is a presentation layer only -- the data is already loaded; nothing here
-// re-fetches or changes a verdict. The first view of a given scan animates;
-// re-opening it in the same session shows everything at once (remembered in
-// sessionStorage), and reduced-motion users always get the instant view.
+// re-fetches or changes a verdict. The animation replays each time the scan is
+// opened (handy for a demo); reduced-motion users get the full list at once.
 const TOTAL_REVEAL_MS = 22_000;
 const MIN_STEP_MS = 1_100;
 const MAX_STEP_MS = 1_900;
 
-function alreadyRevealed(scanId: string): boolean {
-  if (typeof window === "undefined") return true;
+function prefersInstant(): boolean {
+  if (typeof window === "undefined") return true; // SSR: render the full list
   try {
-    if (window.sessionStorage.getItem(`sg_revealed_${scanId}`) === "1") return true;
     return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   } catch {
     return false;
-  }
-}
-
-function rememberRevealed(scanId: string): void {
-  try {
-    window.sessionStorage.setItem(`sg_revealed_${scanId}`, "1");
-  } catch {
-    /* sessionStorage unavailable -- harmless, just re-animates next time */
   }
 }
 
@@ -55,13 +45,10 @@ export function ProgressiveFindings({
   const list: Finding[] = React.useMemo(() => findings || [], [findings]);
   const total = list.length;
 
-  const [revealed, setRevealed] = React.useState(() => (alreadyRevealed(scanId) ? total : 0));
+  const [revealed, setRevealed] = React.useState(() => (prefersInstant() ? total : 0));
 
   React.useEffect(() => {
-    if (revealed >= total) {
-      rememberRevealed(scanId);
-      return;
-    }
+    if (revealed >= total) return;
     const step = Math.min(MAX_STEP_MS, Math.max(MIN_STEP_MS, Math.round(TOTAL_REVEAL_MS / Math.max(total, 1))));
     const timer = window.setInterval(() => {
       setRevealed((n) => {
