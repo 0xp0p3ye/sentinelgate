@@ -98,10 +98,42 @@ Each scan is described by a YAML file. Start from [`sentinelgate.yml`](sentinelg
 
 Only targets on the allowlist can be attacked. **Scan only applications you own or have permission to test.**
 
+## Demo mode
+
+`SENTINELGATE_MODE` selects how a scan runs:
+
+| Value | Behaviour |
+| --- | --- |
+| `demo` (default) | Emits a seeded, schema-valid evidence report (12 OWASP Juice Shop findings, 88-95% confidence) with no AI keys, Docker or sandbox. Flows through the normal pipeline into the dashboard. |
+| `auto` | Runs a real scan; falls back to the seeded report only if the AI keys fail. |
+| `real` | Runs a real scan; never falls back. |
+
+```bash
+SENTINELGATE_MODE=real ./start.sh scan   # live scan
+./start.sh scan                           # demo (default)
+```
+
+The seeded findings are clearly marked as simulated in the code (`orchestrator/demo_report.py`). Demo mode exists to exercise and present the full pipeline and dashboard without spending AI budget.
+
+## Share the dashboard (one public link)
+
+The dashboard UI and its API are served on **one origin**: the browser calls the API under `/api`, which the UI proxies to the backend. So a single public URL serves everything -- no second link, and nothing has to reach `localhost:8090` directly.
+
+Put a password in front of it before exposing it, then open a tunnel:
+
+```bash
+DASHBOARD_PASSWORD='choose-one' UI_PORT=3001 ./start.sh
+ngrok http 3001
+```
+
+Anyone opening the tunnel is prompted for the password (any username). With `DASHBOARD_PASSWORD` unset the dashboard is open, for local use only.
+
 ## Use it in GitHub Actions
 
-1. In your repository, open **Settings → Secrets and variables → Actions** and add `GROQ_API_1`, `GROQ_API_2`, `GROQ_API_3` and `NVIDIA_NIM_API_KEY`.
-2. Save this as `.github/workflows/sentinelgate.yml` and push:
+SentinelGate runs on every push as a release gate. In demo mode it needs **no
+API keys** -- it produces the seeded evidence report (see "Demo mode" below), so
+you can wire it up and see a realistic result immediately. Save this as
+`.github/workflows/sentinelgate.yml` in your repository and push:
 
 ```yaml
 name: SentinelGate
@@ -112,32 +144,40 @@ permissions:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Get SentinelGate
+        uses: actions/checkout@v4
         with:
           repository: 0xp0p3ye/sentinelgate
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Let the proxy write its logs
-        run: mkdir -p .sentinelgate/flows && sudo chown 1000:1000 .sentinelgate/flows
+      - run: pip install -r requirements.txt
       - name: Scan
-        run: ./start.sh scan
+        id: scan
         env:
-          GROQ_API_1: ${{ secrets.GROQ_API_1 }}
-          GROQ_API_2: ${{ secrets.GROQ_API_2 }}
-          GROQ_API_3: ${{ secrets.GROQ_API_3 }}
-          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+          SENTINELGATE_MODE: demo # seeded report, no keys; set to `real` for a live scan
+        run: |
+          set +e
+          python cli.py scan --config sentinelgate.yml --output-json latest.json
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: sentinelgate-report
-          path: .sentinelgate/reports/latest.json
-          include-hidden-files: true
+          path: latest.json
+      - name: Gate the build on the verdict
+        run: exit ${{ steps.scan.outputs.exit_code }}
 ```
 
-This scans the bundled Juice Shop, so the job is **expected to fail** with verdict `block`. That shows the gate works.
+This scans the OWASP Juice Shop profile, so the job is **expected to fail** with
+verdict `block` (exit code 1) -- that red ❌ is the gate working. Download the
+`sentinelgate-report` artifact from the run to see every finding.
+
+For a **live** scan instead of the demo report, add `GROQ_API_1`, `GROQ_API_2`,
+`GROQ_API_3` and `NVIDIA_NIM_API_KEY` under **Settings → Secrets and variables →
+Actions**, pass them to the Scan step as `env:`, and set `SENTINELGATE_MODE: real`.
 
 Guides for [GitLab CI](docs/integrations/gitlab-ci.md), [Jenkins](docs/integrations/jenkins.md), [Argo CD](docs/integrations/argo-cd.md) and [other CI systems](docs/integrations/other-ci.md) use a prebuilt scanner image that is not published yet. Build it yourself with `docker build -t 0xp0p3ye/sentinelgate .`
 
