@@ -61,6 +61,11 @@ PY
   [ ! -f .env ] || source .env
   source "$SECRETS"
   set +a
+  # Resolve the UI port AFTER .env is read, so .env (or the shell) can set
+  # UI_PORT -- e.g. UI_PORT=3001 when port 3000 is taken by another app. Then
+  # derive UI_URL from it.
+  UI_PORT=${UI_PORT:-3000}
+  UI_URL=http://localhost:$UI_PORT/dashboard/scans
   # Optional dashboard-wide login (src/proxy.ts). When DASHBOARD_PASSWORD is set,
   # the UI health checks must send it, or a running gated dashboard looks down.
   if [ -n "${DASHBOARD_PASSWORD:-}" ]; then
