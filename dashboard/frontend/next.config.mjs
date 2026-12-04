@@ -1,6 +1,16 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactCompiler: true,
+  // `next dev` blocks cross-origin requests to dev-only assets by default, which
+  // would stop the dashboard from hydrating when opened through a public tunnel.
+  // ngrok issues a random hostname per session on the free plan, so allow its
+  // tunnel domains by wildcard (only the Origin/Referer hostname is matched).
+  allowedDevOrigins: [
+    "**.ngrok-free.dev",
+    "**.ngrok-free.app",
+    "**.ngrok.io",
+    "**.ngrok.app",
+  ],
   compiler: {
     removeConsole: process.env.NODE_ENV === "production",
   },
@@ -24,6 +34,21 @@ const nextConfig = {
         source: "/",
         destination: "/dashboard/scans",
         permanent: false,
+      },
+    ];
+  },
+  // Single-origin proxy: the browser calls the dashboard API at the SAME origin
+  // under /api/* (src/lib/api.ts), and Next forwards those to the FastAPI
+  // backend. This is what lets one public URL (e.g. an ngrok tunnel to this
+  // dev server) serve both the UI and its API -- the browser never needs to
+  // reach http://localhost:8090 itself. DASHBOARD_API_PROXY_TARGET overrides
+  // the backend origin (default http://localhost:8090).
+  async rewrites() {
+    const backend = process.env.DASHBOARD_API_PROXY_TARGET || "http://localhost:8090";
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${backend}/:path*`,
       },
     ];
   },

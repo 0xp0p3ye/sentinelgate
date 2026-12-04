@@ -14,7 +14,18 @@
 // NEXT_PUBLIC_ env vars are inlined at build time by Next.js -- this must be
 // a literal `process.env.NEXT_PUBLIC_API_BASE` access (not destructured or
 // computed) for that static replacement to actually happen.
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8090";
+// In the browser, default to the same-origin "/api" path, which
+// next.config.mjs rewrites to the FastAPI backend. This keeps the UI and its
+// API on one origin so a single public URL (e.g. an ngrok tunnel) serves both.
+// During server-side rendering there is no origin and Node's fetch rejects a
+// relative URL, so fall back to the backend's absolute address there (the same
+// target next.config.mjs proxies to). Override with NEXT_PUBLIC_API_BASE to
+// point the browser directly at another host.
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE ||
+  (typeof window === "undefined"
+    ? process.env.DASHBOARD_API_PROXY_TARGET || "http://localhost:8090"
+    : "/api");
 
 /** Mirrors dashboard/api.py's ErrorResponse shape ({code, message, details}). */
 export class ApiError extends Error {
@@ -91,8 +102,16 @@ export function clearAdminToken(): void {
 }
 
 /**
- * Same as `request`, with `Authorization: Bearer <admin token>` attached --
+ * Same as `request`, with the admin token attached as `X-Admin-Token` --
  * every `/config/*` call below goes through this, never plain `request`.
+ *
+ * The token rides in the custom `X-Admin-Token` header (not
+ * `Authorization: Bearer`) so it never collides with the optional
+ * dashboard-wide HTTP Basic password gate (src/proxy.ts): once a browser has
+ * authenticated that gate it adds `Authorization: Basic ...` to every
+ * same-origin request automatically, and these config calls must not overwrite
+ * it. dashboard/auth.py accepts either header.
+ *
  * Does NOT itself clear the token or redirect on a 401: callers catch
  * `ApiError` with `status === 401` and decide there (clear + re-prompt via
  * useAdminSessionStore), since only a component can update the UI state
@@ -101,7 +120,7 @@ export function clearAdminToken(): void {
 function adminRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   return request<T>(path, {
     ...options,
-    headers: { Authorization: `Bearer ${getAdminToken()}`, ...((options.headers as Record<string, string>) || {}) },
+    headers: { "X-Admin-Token": getAdminToken(), ...((options.headers as Record<string, string>) || {}) },
   });
 }
 
