@@ -8,6 +8,9 @@ SECRETS=$STATE/dashboard_secrets.env
 API_URL=http://localhost:8090
 UI_PORT=${UI_PORT:-3000}
 UI_URL=http://localhost:$UI_PORT/dashboard/scans
+# curl auth for the UI health checks: set once the dashboard password is known
+# (see setup()), so a running password-gated dashboard is still seen as healthy.
+CURL_AUTH=
 
 usage() {
   cat <<'TXT'
@@ -22,7 +25,7 @@ TXT
 fail() { echo "ERROR: $*" >&2; exit 1; }
 healthy() { # url [text the page must contain]
   local body
-  body=$(curl -sf --max-time 20 "$1") && [[ $body == *"${2:-}"* ]]
+  body=$(curl -sf --max-time 20 ${CURL_AUTH:-} "$1") && [[ $body == *"${2:-}"* ]]
 }
 
 wait_for() { # name url log [text]
@@ -58,6 +61,11 @@ PY
   [ ! -f .env ] || source .env
   source "$SECRETS"
   set +a
+  # Optional dashboard-wide login (src/proxy.ts). When DASHBOARD_PASSWORD is set,
+  # the UI health checks must send it, or a running gated dashboard looks down.
+  if [ -n "${DASHBOARD_PASSWORD:-}" ]; then
+    CURL_AUTH="--user sg:${DASHBOARD_PASSWORD}"
+  fi
 }
 
 up() {
@@ -81,6 +89,13 @@ up() {
   fi
   echo "Dashboard:   $UI_URL"
   echo "Admin token: run  grep ADMIN_TOKEN $SECRETS"
+  if [ -n "${DASHBOARD_PASSWORD:-}" ]; then
+    echo "Login:       password gate ON (user: anything, password: the DASHBOARD_PASSWORD you set)"
+  else
+    echo "Login:       password gate OFF. Before exposing this on a public URL (e.g. ngrok),"
+    echo "             restart with:  DASHBOARD_PASSWORD='choose-one' ./start.sh"
+  fi
+  echo "Public link: ngrok http $UI_PORT   (one link serves the whole dashboard; the API is proxied under /api)"
 }
 
 scan() {
