@@ -390,9 +390,16 @@
         "sqli",
         "xss",
         "rce",
-        "upload_traversal"
+        "upload_traversal",
+        "broken_auth",
+        "access_control",
+        "ssrf",
+        "sensitive_data",
+        "security_misconfig",
+        "xxe",
+        "vulnerable_component"
       ],
-      "description": "Vulnerability class taxonomy covered by this prototype. sqli = SQL injection (CWE-89). xss = cross-site scripting (CWE-79). rce = remote code execution / OS command injection (CWE-78). upload_traversal = unrestricted file upload / path traversal (CWE-434, CWE-22)."
+      "description": "Vulnerability class taxonomy. The first four are produced by the real verifier pipeline: sqli = SQL injection (CWE-89). xss = cross-site scripting (CWE-79). rce = remote code execution / OS command injection (CWE-78). upload_traversal = unrestricted file upload / path traversal (CWE-434, CWE-22). The remaining classes (broken_auth, access_control, ssrf, sensitive_data, security_misconfig, xxe, vulnerable_component) are additional OWASP categories the real pipeline does not yet confirm on its own; they appear only in seeded/demo reports (orchestrator/demo_report.py) and are allowed here so those reports validate and store."
     },
     "Verdict": {
       "type": "string",

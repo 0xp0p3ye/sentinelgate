@@ -258,9 +258,18 @@ def test_vuln_class_to_cwe_matches_evidence_report_schema():
 
     mapping = retrieve_mod.VULN_CLASS_TO_CWE
 
-    assert set(mapping.keys()) == schema_enum_values, (
-        "rag.retrieve.VULN_CLASS_TO_CWE's keys must match "
-        "api/evidence_report.schema.json's VulnClass enum exactly"
+    # The real, RAG-grounded pipeline covers exactly the four classes the schema
+    # documents a CWE for. The remaining enum members are demo-only
+    # (orchestrator/demo_report.py) and are intentionally NOT RAG-grounded, so
+    # they appear in the enum without a VULN_CLASS_TO_CWE entry.
+    real_cwe_classes = {"sqli", "xss", "rce", "upload_traversal"}
+    assert set(mapping.keys()) == real_cwe_classes, (
+        "rag.retrieve.VULN_CLASS_TO_CWE's keys must be exactly the four real, "
+        "RAG-grounded vuln classes"
+    )
+    assert set(mapping.keys()) <= schema_enum_values, (
+        "every rag.retrieve.VULN_CLASS_TO_CWE key must be a valid "
+        "api/evidence_report.schema.json VulnClass enum member"
     )
     mapped_cwe_ids = {cwe for ids in mapping.values() for cwe in ids}
     assert mapped_cwe_ids == schema_cwe_ids, (

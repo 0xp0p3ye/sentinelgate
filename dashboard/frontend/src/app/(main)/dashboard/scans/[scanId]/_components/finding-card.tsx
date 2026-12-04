@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { Finding } from "@/lib/api";
+import { formatConfidence, vulnClassLabel } from "@/lib/vuln-class";
 
 import { FindingVerdictBadge } from "../../_components/verdict-badge";
 
@@ -12,9 +13,9 @@ export function FindingCard({ finding }: { finding: Finding }) {
     <Card size="sm">
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="font-semibold">{finding.vuln_class}</span>
+          <span className="font-semibold">{vulnClassLabel(finding.vuln_class)}</span>
           <FindingVerdictBadge verdict={finding.verdict} />
-          <span className="text-muted-foreground font-normal">confidence {finding.confidence}</span>
+          <span className="text-muted-foreground font-normal">confidence {formatConfidence(finding.confidence)}</span>
           <Badge variant="outline" className="text-muted-foreground">
             agent_type: {finding.agent_type}
           </Badge>

@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { ScanSummary } from "@/lib/api";
 import type { DataTableFeatures } from "@/lib/data-table-features";
+import { vulnClassShort } from "@/lib/vuln-class";
 
 import { GateVerdictBadge } from "./verdict-badge";
 
@@ -45,8 +46,8 @@ export const scansColumns: ColumnDef<DataTableFeatures, ScanSummary>[] = [
     cell: ({ row }) => (
       <div className="flex max-w-64 flex-wrap gap-1">
         {(row.original.vuln_classes_requested || []).map((vc) => (
-          <Badge variant="outline" key={vc} className="text-muted-foreground">
-            {vc}
+          <Badge variant="outline" key={vc} className="text-muted-foreground" title={vc}>
+            {vulnClassShort(vc)}
           </Badge>
         ))}
       </div>

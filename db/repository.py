@@ -74,6 +74,9 @@ from psycopg_pool import AsyncConnectionPool
 # ScanCreateRequest.vuln_classes' documented default
 # (api/openapi.yaml), and schema.sql's scans_vuln_classes_valid CHECK.
 ALL_VULN_CLASSES: tuple[str, ...] = ("sqli", "xss", "rce", "upload_traversal")
+# Additional OWASP classes that appear only in seeded/demo reports (orchestrator/demo_report.py),
+# never from the real verifier pipeline; listed so analytics/queries don't treat them as unknown.
+DEMO_EXTRA_VULN_CLASSES: tuple[str, ...] = ("broken_auth", "access_control", "ssrf", "sensitive_data", "security_misconfig", "xxe", "vulnerable_component")
 
 _VALID_DECISIONS: tuple[str, ...] = ("confirm_exploitable", "confirm_not_exploitable")
 

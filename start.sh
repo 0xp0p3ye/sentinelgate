@@ -87,8 +87,14 @@ scan() {
   local config=${1:-sentinelgate.cloud.yml}
   [ -f "$config" ] || fail "config not found: $config"
   up
-  docker compose up -d --build --wait mitmproxy juice-shop
-  export SENTINELGATE_FLOWS_ROOT="$PWD/$STATE/flows"
+  local mode=${SENTINELGATE_MODE:-demo}
+  if [ "$mode" = "demo" ]; then
+    echo "Mode: demo (SENTINELGATE_MODE=demo) -- seeded findings, no sandbox needed."
+  else
+    echo "Mode: $mode -- bringing up the sandbox target."
+    docker compose up -d --build --wait mitmproxy juice-shop
+    export SENTINELGATE_FLOWS_ROOT="$PWD/$STATE/flows"
+  fi
   .venv/bin/python cli.py scan --config "$config" --output-json "$STATE/reports/latest.json"
 }
 

@@ -204,6 +204,7 @@ def test_main_argparse_missing_required_flag_exits_2(capsys):
 
 
 def test_main_unresolvable_commit_sha_exits_2_without_image_digest(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SENTINELGATE_MODE", "real")  # real path's commit_sha requirement; demo synthesizes one
     monkeypatch.delenv("GITHUB_SHA", raising=False)
     monkeypatch.setattr(cli, "_resolve_commit_sha", lambda: None)
     config_path = _write_config(tmp_path)
@@ -222,6 +223,7 @@ def test_main_unresolvable_commit_sha_exits_2_without_image_digest(tmp_path, mon
 def _run_harness(mode: str, config_path: Path, output_path: Path, *, extra_args=(), timeout=60) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["GITHUB_SHA"] = "a" * 40  # simulate the CI environment cli.py's own code already reads
+    env["SENTINELGATE_MODE"] = "real"  # these tests exercise the real scan path, not demo mode
     # A direct `python3 /path/to/script.py` invocation puts the SCRIPT's own directory on
     # sys.path[0], not the cwd -- tests/_cli_harness.py lives under tests/, not the repo root,
     # so `import cli`/`import api.main` need the repo root on PYTHONPATH explicitly.
@@ -283,6 +285,7 @@ def test_real_cli_end_to_end_against_this_repos_own_sentinelgate_yml_with_no_sta
         output_path = Path(tmp) / "evidence.json"
         env = dict(os.environ)
         env["GITHUB_SHA"] = "b" * 40
+        env["SENTINELGATE_MODE"] = "real"  # this test exercises the real scan path, not demo mode
 
         result = subprocess.run(
             [sys.executable, "cli.py", "scan", "--config", str(config_path), "--output-json", str(output_path),

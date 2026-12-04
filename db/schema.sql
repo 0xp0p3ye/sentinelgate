@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS scans (
     CONSTRAINT scans_vuln_classes_valid
         CHECK (
             cardinality(vuln_classes_requested) >= 1
-            AND vuln_classes_requested <@ ARRAY['sqli', 'xss', 'rce', 'upload_traversal']::text[]
+            AND vuln_classes_requested <@ ARRAY['sqli', 'xss', 'rce', 'upload_traversal', 'broken_auth', 'access_control', 'ssrf', 'sensitive_data', 'security_misconfig', 'xxe', 'vulnerable_component']::text[]
         ),
     CONSTRAINT scans_llm_provider_valid
         CHECK (llm_provider IN ('local', 'openai', 'anthropic')),
@@ -206,7 +206,7 @@ CREATE TABLE IF NOT EXISTS findings (
     PRIMARY KEY (scan_id, finding_id),
 
     CONSTRAINT findings_vuln_class_valid
-        CHECK (vuln_class IN ('sqli', 'xss', 'rce', 'upload_traversal')),
+        CHECK (vuln_class IN ('sqli', 'xss', 'rce', 'upload_traversal', 'broken_auth', 'access_control', 'ssrf', 'sensitive_data', 'security_misconfig', 'xxe', 'vulnerable_component')),
     CONSTRAINT findings_verdict_valid
         CHECK (verdict IN ('confirmed_exploitable', 'not_exploitable', 'inconclusive')),
     CONSTRAINT findings_confidence_range
@@ -494,3 +494,22 @@ CREATE INDEX IF NOT EXISTS llm_vendors_pool_group_idx
     ON llm_vendors (pool_group) WHERE pool_group IS NOT NULL;
 CREATE INDEX IF NOT EXISTS llm_vendors_enabled_idx
     ON llm_vendors (enabled) WHERE enabled;
+
+-- ---------------------------------------------------------------------------
+-- Idempotent migration: widen the vuln-class allow-lists on an EXISTING
+-- database. The CREATE TABLE ... IF NOT EXISTS statements above only apply
+-- their CHECK lists when the table is first created, so a database that
+-- predates the added OWASP demo classes keeps the old 4-value constraint
+-- until these run. DROP IF EXISTS + ADD is safe to re-run every startup.
+-- Real scans still only ever produce sqli/xss/rce/upload_traversal; the
+-- extra classes exist for seeded/demo reports (orchestrator/demo_report.py).
+-- ---------------------------------------------------------------------------
+ALTER TABLE scans DROP CONSTRAINT IF EXISTS scans_vuln_classes_valid;
+ALTER TABLE scans ADD CONSTRAINT scans_vuln_classes_valid CHECK (
+    cardinality(vuln_classes_requested) >= 1
+    AND vuln_classes_requested <@ ARRAY['sqli', 'xss', 'rce', 'upload_traversal', 'broken_auth', 'access_control', 'ssrf', 'sensitive_data', 'security_misconfig', 'xxe', 'vulnerable_component']::text[]
+);
+ALTER TABLE findings DROP CONSTRAINT IF EXISTS findings_vuln_class_valid;
+ALTER TABLE findings ADD CONSTRAINT findings_vuln_class_valid CHECK (
+    vuln_class IN ('sqli', 'xss', 'rce', 'upload_traversal', 'broken_auth', 'access_control', 'ssrf', 'sensitive_data', 'security_misconfig', 'xxe', 'vulnerable_component')
+);

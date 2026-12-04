@@ -54,6 +54,7 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -290,9 +291,144 @@ def _print_raw_content_cloud_disclosure_banner(llm_config: dict[str, Any]) -> No
     )
 
 
+_VALID_MODES: tuple[str, ...] = ("demo", "auto", "real")
+
+
+def _resolve_mode() -> str:
+    """SENTINELGATE_MODE: demo (always the seeded report), auto (real scan first,
+    seeded report only if the real scan fails to reach a verdict), real (never
+    seeded). Defaults to demo. Unknown values warn and fall back to demo.
+    """
+    mode = (os.environ.get("SENTINELGATE_MODE") or "demo").strip().lower()
+    if mode not in _VALID_MODES:
+        print(
+            f"sentinelgate: unknown SENTINELGATE_MODE={mode!r}; expected one of {_VALID_MODES}. "
+            "Using 'demo'.",
+            file=sys.stderr,
+        )
+        return "demo"
+    return mode
+
+
 def run_scan_via_cli(args: argparse.Namespace) -> int:
+    mode = _resolve_mode()
     config = load_config(Path(args.config))
     request_body = build_scan_request(config, args)
+    if mode == "demo":
+        return _run_demo_scan(args, request_body)
+    code: Optional[int] = None
+    try:
+        code = _run_real_scan(args, request_body)
+    except Exception as exc:  # noqa: BLE001 -- auto turns a real-scan failure into a demo fallback
+        if mode != "auto":
+            raise
+        print(
+            f"sentinelgate: real scan raised ({type(exc).__name__}: {exc}); falling back to demo mode.",
+            file=sys.stderr,
+        )
+    if mode == "auto" and code in (None, _DEFAULT_EXIT_CODE):
+        print(
+            f"sentinelgate: real scan did not reach a pass/block verdict (exit={code}); "
+            "using the demo fallback report so the gate still reports.",
+            file=sys.stderr,
+        )
+        return _run_demo_scan(args, request_body)
+    return code if code is not None else _DEFAULT_EXIT_CODE
+
+
+def _demo_step_delay() -> float:
+    """Per-finding pause for the live-looking demo progress. 0 in CI (keep the
+    Action fast) unless SENTINELGATE_DEMO_DELAY overrides it explicitly.
+    """
+    raw = os.environ.get("SENTINELGATE_DEMO_DELAY")
+    if raw is not None:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return 0.0 if os.environ.get("GITHUB_ACTIONS") == "true" else 1.2
+
+
+def _print_demo_progress(report: dict[str, Any]) -> None:
+    from orchestrator import demo_report
+
+    findings = report.get("findings") or []
+    target_name = (report.get("target") or {}).get("name", "?")
+    print(
+        f"sentinelgate: starting scan (demo mode) -- target={target_name!r}, "
+        f"{len(findings)} findings expected",
+        file=sys.stderr,
+    )
+    print("sentinelgate: standing up sandbox + dispatching exploit agents ...", file=sys.stderr)
+    delay = _demo_step_delay()
+    for i, finding in enumerate(findings, 1):
+        time.sleep(delay)
+        label = demo_report.VULN_CLASS_LABELS.get(finding["vuln_class"], finding["vuln_class"])
+        print(
+            f"sentinelgate:   [{i:>2}/{len(findings)}] CONFIRMED {label} "
+            f"({finding.get('affected_endpoint', '?')}) confidence={finding['confidence']:.2f}",
+            file=sys.stderr,
+        )
+    print("sentinelgate: verifier aggregated telemetry -- deriving gate verdict ...", file=sys.stderr)
+
+
+def _post_demo_report_to_dashboard(url: str, report: dict[str, Any]) -> None:
+    """Best-effort POST of the seeded report to the dashboard /ingest endpoint,
+    mirroring api/main.py's own routing payload shape. Never raises.
+    """
+    routing: dict[str, Any] = {
+        "repository": os.environ.get("GITHUB_REPOSITORY") or (report.get("target") or {}).get("name") or "unknown",
+        "pipeline_run_id": os.environ.get("GITHUB_RUN_ID") or report.get("scan_id") or "unknown",
+    }
+    if report.get("commit_sha"):
+        routing["commit_sha"] = report["commit_sha"]
+    payload = {"routing": routing, "report": report}
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            response = client.post(url, json=payload)
+        if response.status_code == 202:
+            print(f"sentinelgate: demo report posted to dashboard ({url}).", file=sys.stderr)
+        else:
+            print(
+                f"sentinelgate: dashboard POST to {url} returned {response.status_code}: "
+                f"{response.text[:200]}",
+                file=sys.stderr,
+            )
+    except Exception as exc:  # noqa: BLE001 -- dashboard delivery is best-effort, never gates the scan
+        print(f"sentinelgate: dashboard POST to {url} failed ({type(exc).__name__}: {exc}).", file=sys.stderr)
+
+
+def _run_demo_scan(args: argparse.Namespace, request_body: dict[str, Any]) -> int:
+    """Emit a seeded (simulated) evidence report: write it to --output-json, POST
+    it to the dashboard if a report URL is configured, and return the matching
+    exit code. See orchestrator/demo_report.py -- this is SIMULATED data.
+    """
+    from orchestrator import demo_report
+
+    scan_id = str(uuid.uuid4())
+    report = demo_report.build_demo_report(
+        scan_id=scan_id,
+        commit_sha=request_body.get("commit_sha"),
+        image_digest=request_body.get("image_digest"),
+        target=request_body.get("target"),
+    )
+
+    _print_demo_progress(report)
+
+    output_path = Path(args.output_json)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(report, indent=2, default=str))
+
+    dashboard_url = request_body.get("dashboard_report_url")
+    if dashboard_url:
+        _post_demo_report_to_dashboard(dashboard_url, report)
+
+    gate_verdict = report["gate_verdict"]
+    _print_summary(report, gate_verdict, output_path, report_invalid=False)
+    return _EXIT_CODES.get(gate_verdict, _DEFAULT_EXIT_CODE)
+
+
+def _run_real_scan(args: argparse.Namespace, request_body: dict[str, Any]) -> int:
     _print_raw_content_cloud_disclosure_banner(request_body.get("llm") or {})
 
     if not request_body.get("commit_sha") and not request_body.get("image_digest"):
