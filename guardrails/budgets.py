@@ -12,12 +12,8 @@ budgets and the circuit breaker):
   * the three-layer precedence chain from Sec2.2: image ceiling >=
     guardrail-policy config >= per-request override. A per-request value
     above the loaded policy's ceiling is REJECTED, never clamped. Note:
-    several ``config.schema.json`` field *descriptions* say "clamped" --
-    that wording is stale/contradicts POLICY.md Sec2.2's explicit
-    "rejecting it surfaces the problem instead [of clamping]" rule and
-    this module's own instructions; this module implements reject, and
-    the stale wording is flagged in this project's to-do.md rather than
-    silently "fixed" inside the frozen schema file.
+    some ``config.schema.json`` field *descriptions* say "clamped",
+    which contradicts POLICY.md Sec2.2; this module follows POLICY.md.
   * Sec2.2's mirror-image chain for the two confidence bounds
     (``confidence_threshold`` / ``confidence_review_floor``), where the
     inequality direction is reversed: raising is stricter and always
@@ -32,23 +28,12 @@ exactly ``inconclusive_reason = "budget_exhausted"``, matching the
 below. Never a silent retry-forever: once breached, every further call
 for the breached scope keeps raising.
 
-Known, plainly-stated CONFLICT, not a reconciled reading: a per-agent or
-per-scan WALL-CLOCK breach is reported as ``budget_exhausted`` here, per
-this module's own brief ("per-agent and per-scan step/token/wall-clock
-ceilings ... the tracker's state must resolve to exactly
-inconclusive_reason = budget_exhausted ... never a silent retry-forever").
-But ``api/evidence_report.schema.json``'s own ``InconclusiveReason`` enum
-description says plainly: ``timeout = max_wall_clock_seconds was exceeded
-before a verdict was reached`` -- i.e. the schema's own words say a
-wall-clock breach should be ``timeout``, not ``budget_exhausted``. This
-module follows the brief given to it (``budget_exhausted``, uniformly,
-for every ceiling it owns including wall-clock) rather than the schema's
-text for this one value, and does not claim the two readings agree --
-they do not. Both choices are fail-closed (every value in that enum maps
-to CLI exit code 2/block either way), so this conflict does not change
-what a consumer DOES, only which string it logs/reports as why. Flagged
-as its own item in this project's to-do.md for an owner decision on which
-document's wording should actually change, not silently decided here.
+Known conflict: a per-agent or per-scan WALL-CLOCK breach is reported as
+``budget_exhausted`` here, uniformly with every other ceiling, but
+``api/evidence_report.schema.json``'s ``InconclusiveReason`` description
+says ``timeout = max_wall_clock_seconds was exceeded before a verdict was
+reached``. Both values are fail-closed (CLI exit code 2/block), so this
+only changes which reason string is reported, not what a consumer does.
 
 Run: python3 -m pytest guardrails/tests/test_budgets.py -v
 """
@@ -134,8 +119,8 @@ class StepRetriesExhaustedError(BudgetExceededError):
     this, while a caller that wants to distinguish "ran out of retries on
     one step" from "hit a numeric ceiling" can catch this subclass
     specifically. ``.breach.inconclusive_reason`` is still
-    ``"budget_exhausted"`` either way -- the task's own instruction groups
-    bounded retries under "budget", not as a separate outcome.
+    ``"budget_exhausted"`` either way -- bounded
+    retries are grouped under "budget", not as a separate outcome.
     """
 
 

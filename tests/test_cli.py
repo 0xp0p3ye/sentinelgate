@@ -285,7 +285,8 @@ def test_real_cli_end_to_end_against_this_repos_own_sentinelgate_yml_with_no_sta
         env["GITHUB_SHA"] = "b" * 40
 
         result = subprocess.run(
-            [sys.executable, "cli.py", "scan", "--config", str(config_path), "--output-json", str(output_path)],
+            [sys.executable, "cli.py", "scan", "--config", str(config_path), "--output-json", str(output_path),
+             "--dashboard-report-url", "http://localhost:9/ingest"],  # never post test data to a running dashboard
             cwd=REPO_ROOT, capture_output=True, text=True, timeout=120, env=env,
         )
 

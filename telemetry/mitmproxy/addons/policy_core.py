@@ -5,10 +5,8 @@ function here (allowlist matching, resolved-IP checks, DVWA cookie pinning,
 DVWA state-changing-path detection, control-header extraction, flow-record
 shaping) takes plain Python values in and returns plain Python values out,
 so `telemetry/mitmproxy/tests/test_policy_addon.py` can unit test the real
-decision logic directly on the HOST (which has no mitmproxy installed --
-confirmed during this build: `pip3 show mitmproxy` found nothing on the dev
-host, and the mitmproxy/mitmproxy:12.3.1 image itself runs Python 3.15, not
-the host's 3.11.9) without ever importing mitmproxy or running a proxy.
+decision logic directly on the host without importing mitmproxy or running a
+proxy.
 
 `sentinelgate_policy.py` (the actual mitmproxy addon, loaded via `-s` in the
 Dockerfile's CMD) is a thin glue layer: it pulls real values off a
@@ -16,8 +14,7 @@ Dockerfile's CMD) is a thin glue layer: it pulls real values off a
 module, and applies the result (set `flow.response`, mutate a header,
 write a log line). No decision logic lives there.
 
-Ground truth this module implements, read in full before writing any of
-this, not assumed:
+Implements:
   - guardrails/config.schema.json          (`target_allowlist` item shape)
   - guardrails/POLICY.md Sec3.2/3.3        (resolved-IP re-check, explicit
                                              deny of host.docker.internal /
@@ -241,7 +238,7 @@ def _decode_be_hex_ip(hex_str: str) -> Optional[str]:
     during this build: `/proc/net/route`'s default-route Gateway field
     '010011AC' decodes to '172.17.0.1', the classic Docker bridge gateway,
     using exactly this formula (`socket.inet_ntoa(struct.pack('<L',
-    int(hex_str, 16)))`) -- confirmed empirically, not assumed from memory.
+    int(hex_str, 16)))`).
     """
     try:
         return socket.inet_ntoa(struct.pack("<L", int(hex_str, 16)))
@@ -297,12 +294,8 @@ def discover_default_route_subnets(route_path: str = "/proc/net/route") -> set[i
     mean the network config had silently changed, and this function would
     then correctly also start denying traffic to it -- not a case this
     function special-cases away.
-    NOT verified against the real 3-network (`core` + both sandbox
-    networks) attachment in this session -- only against a standalone
-    `docker run` with a single default bridge network, which proved the
-    /proc/net/route *parsing formula* is correct, not the live compose
-    stack's actual multi-NIC layout. Flagged, not assumed; see this
-    component's final write-up.
+    On the compose stack's three networks, only `sentinelgate-core`'s
+    subnet is returned (see FLOW_LOG_FORMAT.md).
     """
     try:
         lines = Path(route_path).read_text(encoding="utf-8").splitlines()
@@ -605,11 +598,9 @@ def pin_dvwa_security_cookie(cookie_header: Optional[str], *, level: str) -> str
     happens to be spelled exactly `security=...`.
 
     This function's exact behavior here is empirically verified against a
-    real PHP 8 server during this build (`php:8-cli-alpine`, same engine
-    family as DVWA's own `php:8-apache` base -- see this component's
-    build write-up for the full probe transcript), not assumed from
-    memory, because an earlier version of this function got two things
-    about PHP's real `$_COOKIE` parsing wrong:
+    real PHP 8 server (`php:8-cli-alpine`, same engine family as DVWA's
+    own `php:8-apache` base). Two details of PHP's real `$_COOKIE` parsing
+    matter:
       - Duplicate plain crumbs (`security=impossible; security=low`):
         PHP's `$_COOKIE` takes the FIRST occurrence, not the last, which
         is the opposite of common "HTTP Parameter Pollution" folklore
@@ -620,17 +611,10 @@ def pin_dvwa_security_cookie(cookie_header: Optional[str], *, level: str) -> str
         between in the first place.
       - Bracket-array crumbs (`security[a]=x`): PHP's `$_COOKIE['security']`
         becomes an ARRAY, and that array wins over a plain `security=...`
-        scalar crumb REGARDLESS of which one appears first or last in the
-        header (`security=low; security[a]=x` AND `security[a]=x;
-        security=low` both produced `$_COOKIE = {"security": {"a": "x"}}`
-        against the real server -- confirmed both orderings, not just
-        one). The PREVIOUS version of this function only stripped a crumb
-        whose name matched the literal string `security` exactly, so a
-        `security[a]=x` crumb sailed through untouched and silently
-        defeated the pin entirely -- confirmed as a real, reproducible
-        bypass against the live probe, not a hypothetical. Fixed by
-        matching on `_cookie_crumb_base_name()` instead of the raw crumb
-        name, so every crumb that could contribute to PHP's `security`
+        scalar crumb regardless of which one appears first in the
+        header. Matching only the literal name `security` would let a
+        `security[a]=x` crumb defeat the pin, so this function matches on
+        `_cookie_crumb_base_name()` and every crumb that could contribute to PHP's `security`
         key (plain or bracket-array, any inner key) is removed.
 
     Percent-encoded cookie NAMES (e.g. `%73ecurity=...` for `security=...`)

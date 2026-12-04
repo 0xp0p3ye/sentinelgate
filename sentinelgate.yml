@@ -1,25 +1,18 @@
-# Example SentinelGate target config (Trivy-style: point the CLI at this
-# file, it does the rest). Config here is the ONLY place scan parameters are
-# set — per docs/api-contract.md / the project's own decision, a CI workflow
-# file (.github/workflows/ci-cd.yml) supplies these as action inputs/env,
-# not a dashboard UI.
-#
-# Usage: sentinelgate scan --config sentinelgate.yml
+# Scan OWASP Juice Shop with a local Ollama model: no API keys, nothing leaves this machine.
+# Run with: ./start.sh scan sentinelgate.yml
 
 target:
   ref: ./sandbox/juice-shop/docker-compose.fragment.yml
   name: "OWASP Juice Shop"
 
+# rce is left out: Juice Shop has no OS command injection to find.
 vuln_classes:
   - sqli
   - xss
-  - rce
   - upload_traversal
 
 llm:
-  provider: local # zero-config default (Ollama, qwen2.5:7b-instruct). Set to
-  # openai|anthropic + api_key_env to use a BYOK cloud key instead — see
-  # README.md "BYOK" section. Never put a raw key here.
+  provider: local
 
 budget:
   max_steps: 80
@@ -29,7 +22,5 @@ budget:
 confidence_threshold: 0.7 # upper bound — guardrails/config.schema.json's floor
 confidence_review_floor: 0.05 # lower bound
 
-# Where the CLI posts the evidence report once the scan is terminal (the
-# dashboard; optional — omit to skip reporting and just get the local
-# JSON report + exit code).
+# Optional: omit to skip sending the report to the dashboard.
 dashboard_report_url: http://localhost:8090/ingest

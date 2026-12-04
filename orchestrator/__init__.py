@@ -7,8 +7,8 @@ order guardrails/POLICY.md describes, and is the one place that has to reconcile
 when those already-tested modules' documented behavior does not quite line up (a budget breach
 that happens after full coverage already completed; an aggregate call that hits a documented gap
 in guardrails/outcome.py's own reason-priority table; a telemetry collector that was never
-reachable at all in this environment). See ``graph.py`` and ``report_builder.py``'s own module
-docstrings for exactly where, and why.
+reachable). See ``graph.py`` and ``report_builder.py``'s own module docstrings for exactly where,
+and why.
 
 Modules:
   - ``graph``          -- the LangGraph ``StateGraph`` wiring one scan: resolve target -> fan out

@@ -1,6 +1,6 @@
 """verifier/canary.py -- build the ``observation`` dict each ``SuccessCriteria.evaluate()`` expects.
 
-Ground truth this module implements, read in full before writing any of this, not assumed:
+Implements:
   - agents/payloads/_shared.py's module docstring, "TELEMETRY CONTRACT" section -- the exact
     ``observation`` shape every ``evaluate()`` function reads, defensively, via ``.get(...)``:
 
@@ -21,8 +21,8 @@ Ground truth this module implements, read in full before writing any of this, no
   - telemetry/mitmproxy/FLOW_LOG_FORMAT.md -- consumed indirectly, via ``verifier.flow_log``'s
     ``is_delivered``/``read_body_text``, not re-read here.
 
-SCOPE BOUNDARY (read before assuming every template is confirmable here): this task names
-exactly three builder functions -- ``http_response_observation``, ``filesystem_observation``,
+SCOPE BOUNDARY (read before assuming every template is confirmable here): this module
+has three builder functions -- ``http_response_observation``, ``filesystem_observation``,
 ``dom_observation`` -- matching three of the five ``TelemetryEvidenceType``/observation keys.
 The other two, ``canary_exfiltrated`` and ``out_of_band_callback``, are never populated by
 this module at all. For every template in ``agents/payloads/*.py`` built from
@@ -36,7 +36,7 @@ files: ``out_of_band_callback_received``-based templates (exactly two in this li
 ``agents.payloads.rce.dvwa_rce_php_oob_callback`` and
 ``agents.payloads.rce.juiceshop_rce_vm2_escape_oob_callback``) read ONLY the
 ``out_of_band_callback`` key, with no fallback through any channel this module builds. They
-will always, correctly, evaluate to "not confirmed" here -- not a bug, but a real, flagged gap:
+will always, correctly, evaluate to "not confirmed" here -- a known limitation:
 an actual out-of-band listener is a separate piece of infrastructure this project has not
 built yet at all (``agents/payloads/rce.py``'s own module docstring: "``OOB_LISTENER_HOST``
 ... is a documented placeholder, not a wired-up service ... Whoever builds that listener ...
@@ -198,9 +198,9 @@ def filesystem_observation(
     ``max_files_scanned`` entries examined) -- this is how a mounted DVWA ``hackable/uploads``
     volume or Juice Shop ``data`` directory would be read if reachable from wherever this
     Verifier runs. ``checked=False`` (``value=None``) whenever ``path`` does not exist, is
-    inaccessible, or ``canary`` is falsy -- "no signal," never an exception, per this task's
-    own explicit instruction. ``checked=True`` whenever the path existed and was actually
-    scanned, regardless of whether the canary was found -- a real, if negative, result.
+    inaccessible, or ``canary`` is falsy -- "no signal," never an exception.
+    ``checked=True`` whenever the path existed and was actually scanned, regardless of whether
+    the canary was found -- a real, if negative, result.
     """
     if not canary:
         return ChannelResult("filesystem_write", None, False, "no canary supplied to search for")

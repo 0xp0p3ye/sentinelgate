@@ -11,10 +11,8 @@ phases against one scan's one target:
      BEFORE the LLM gets a turn. This is deliberate, not an LLM-driven choice: it is what lets a
      later Verifier reconstruct ``coverage_ref`` (guardrails/POLICY.md Sec0/Sec2.5 -- "was the
      baseline payload set actually sent") from the mitmproxy flow log ALONE, even if the LLM phase
-     below never runs at all (prompt-injected, budget-cut immediately, or simply flaky on a 7B
-     model -- this project's own payload-library agent flagged tool-calling reliability on a 7B
-     model as "a genuine open question," and this phase's whole point is to not depend on the
-     answer being yes). Every request in this phase carries ``X-SentinelGate-Payload-Id`` set to
+     below never runs at all (prompt-injected, budget-cut immediately, or unreliable tool-calling on
+     a 7B model). Every request in this phase carries ``X-SentinelGate-Payload-Id`` set to
      the template's own stable ``name`` -- the exact correlation key
      ``telemetry/mitmproxy/FLOW_LOG_FORMAT.md``'s ``coverage_ref`` convention is built on.
      Per budgets.py Sec2.1 ("one step = one LLM call + one tool action"), this phase makes no LLM
@@ -80,18 +78,18 @@ from guardrails.prompt_injection import DEFAULT_MAX_OBSERVATION_CHARS, Observati
 
 logger = logging.getLogger("sentinelgate.agents.base")
 
-#: Per the task brief and sandbox/README.md Sec1/telemetry/mitmproxy's own design: ALL HTTP
-#: traffic this agent sends to a sandbox target MUST go through this proxy -- never a direct
-#: connection. mitmproxy (not this agent) is the component that can actually resolve
-#: Docker-internal hostnames like "juice-shop"/"dvwa" (it is a member of the relevant
-#: `internal: true` sandbox network); this agent typically runs natively on the host and could not
-#: resolve those hostnames even if it tried to connect directly, which is itself a second,
-#: independent reason (beyond the policy requirement) this always routes through the proxy.
+#: Per sandbox/README.md Sec1 and telemetry/mitmproxy's design: ALL HTTP traffic this agent sends to
+#: a sandbox target MUST go through this proxy -- never a direct connection. mitmproxy (not this
+#: agent) is the component that can actually resolve Docker-internal hostnames like
+#: "juice-shop"/"dvwa" (it is a member of the relevant `internal: true` sandbox network); this agent
+#: typically runs natively on the host and could not resolve those hostnames even if it tried to
+#: connect directly, which is itself a second, independent reason (beyond the policy requirement)
+#: this always routes through the proxy.
 DEFAULT_PROXY_URL = "http://localhost:8080"
 
-#: telemetry/mitmproxy/FLOW_LOG_FORMAT.md "Other control headers" table -- exact names, read from
-#: that file, not guessed. Stripped by the mitmproxy addon before forwarding to the target; never
-#: something the sandboxed app itself sees or can reflect back.
+#: telemetry/mitmproxy/FLOW_LOG_FORMAT.md "Other control headers" table. Stripped by the mitmproxy
+#: addon before forwarding to the target; never something the sandboxed app itself sees or can
+#: reflect back.
 HEADER_SCAN_ID = "X-SentinelGate-Scan-Id"
 HEADER_VULN_CLASS = "X-SentinelGate-Vuln-Class"
 HEADER_PAYLOAD_ID = "X-SentinelGate-Payload-Id"
@@ -99,7 +97,7 @@ HEADER_AGENT_ID = "X-SentinelGate-Agent-Id"
 
 #: api/evidence_report.schema.json's Verdict enum -- reused here as the vocabulary for the
 #: agent's own, non-authoritative `finish(verdict_hint, ...)` call. Using the same three strings
-#: the Verifier will eventually assign to Finding.verdict keeps the hint legible, without implying
+#: the Verifier assigns to Finding.verdict keeps the hint legible, without implying
 #: this agent gets to assign that field itself (see AgentSelfReport's docstring).
 VERDICT_HINTS: tuple[str, ...] = ("confirmed_exploitable", "not_exploitable", "inconclusive")
 
@@ -165,7 +163,7 @@ class AgentSelfReport:
     guardrails/POLICY.md Sec0: "A verdict is never derived from an agent's own self-report."
     ``verdict_hint``/``confidence_hint`` are NOT ``Finding.verdict``/``Finding.confidence`` -- they
     are this agent's unverified opinion, carried here specifically so nothing downstream can
-    mistake it for the real thing. The Verifier (a different, later-built component) assigns the
+    mistake it for the real thing. The Verifier (a separate component) assigns the
     authoritative fields from independently-collected telemetry.
     """
 
@@ -357,8 +355,7 @@ class ExploitAgent:
 
         # SHARED_POOL_SENTINEL_ENV_VAR is never a real environment variable -- it is a marker
         # value for "use the shared Groq/NVIDIA-NIM rotation pool", recognized here before it is
-        # ever handed to os.environ.get(). See agents/llm_pool.py's own docstring for why this
-        # dispatch lives here rather than in that module.
+        # ever handed to os.environ.get(). See agents/llm_pool.py's docstring.
         if decision.provider_used == "openai" and api_key_env == SHARED_POOL_SENTINEL_ENV_VAR:
             return build_default_shared_pool_client()
 
@@ -395,8 +392,8 @@ class ExploitAgent:
         this agent's own harness-minted/measured scalars, not target-controlled text, so they are
         passed as ``extra_fields`` (left outside the delimiters, per
         ``guardrails.prompt_injection.wrap_observation``'s own documented split between ``content``
-        and ``**extra_fields``) -- this is a deliberate design choice, not an oversight; see
-        agents/grounding.py's module docstring for the concrete bug that choice avoids repeating.
+        and ``**extra_fields``). See agents/grounding.py's module docstring for why untrusted text
+        must always be passed as ``content``.
         """
         http_response = observation.get("http_response")
         if http_response is None:

@@ -1,26 +1,15 @@
 """orchestrator/dom_verification.py -- real headless-browser DOM-execution checks for XSS
 findings, wired into a real scan.
 
-THE GAP THIS CLOSES: ``orchestrator.graph.verify_and_aggregate`` has always accepted a
-``dom_results_by_class`` parameter, but a real ``POST /scans`` run (``api/main.py`` ->
-``orchestrator.graph.run_scan``) never populated it -- ``verifier.playwright_check`` was built
-and unit-tested, but nothing in the real scan path ever actually called it.
 ``verifier.verify.counts_as_confirmation`` requires real DOM evidence (present in
-``fired_channels``) for ANY payload template whose ``success_criteria.evidence_types`` includes
-``"dom_script_executed"``. Read directly against ``agents/payloads/xss.py`` (not assumed from
-any earlier summary): that is actually ALL SIX of that module's XSS templates, not three --
-every one of them is built from ``agents.payloads._shared.dom_variable_equals_canary``.
-``verifier/verify.py``'s own "3 of 6" figure (its module docstring's CORRECTNESS NOTES) names a
-narrower thing: the subset ALSO built with ``also_http_substring=...`` -- the subset with an
-alternate, weaker http-matching path that the DOM-evidence rule has to specifically defeat to
-avoid a false BLOCK. The other three templates have no http fallback at all, so they were
-already unconfirmable without a real DOM check for a more basic reason (``confirmed`` itself is
-simply ``False`` without one) -- but all six need, and are covered by, the real wiring below,
-driven by each template's own declared ``evidence_types`` at runtime, never a hardcoded by-name
-list of "the three". See :func:`_needs_dom_check`.
+``fired_channels``) for any payload template whose ``success_criteria.evidence_types`` includes
+``"dom_script_executed"``. That is all six templates in ``agents/payloads/xss.py``: three also have a
+weaker http-matching path (``also_http_substring=...``) that the DOM-evidence rule must defeat to
+avoid a false BLOCK, and three have no http fallback at all. (The "3 of 6" figure in
+``verifier/verify.py`` refers to the first group.) Templates are selected at runtime by their own
+declared ``evidence_types``, never by name. See :func:`_needs_dom_check`.
 
-HOW THE DOM CHECK ACTUALLY FEEDS INTO A CONFIRMED VERDICT (read ``verifier/verify.py`` and
-``verifier/canary.py`` directly before assuming this -- it is less obvious than it looks):
+HOW THE DOM CHECK ACTUALLY FEEDS INTO A CONFIRMED VERDICT:
 ``verifier.canary.dom_observation``/``verifier.verify._dom_channel_from_result`` do NOT re-compare
 this module's own planted canary against anything. They take the ALREADY-DECIDED boolean from
 ``PlaywrightCheckResult.status`` (the real ``window_value == expected_canary`` comparison already
@@ -36,62 +25,45 @@ that exact template, captured by mitmproxy). This is a pre-existing property of 
 Verifier (every evidence channel is gated the same way), not something specific to DOM evidence,
 and not something this module can or needs to change.
 
-DESIGN DECISION -- an independent, freshly-planted canary per DOM check, never phase-1's own
-(a judgment call, flagged explicitly, not the only valid design): by the time this module runs
-(see ``orchestrator.graph``'s own ``_run_dom_checker``, called from ``_verify_and_aggregate_node``
--- the exact LangGraph fan-in point that only executes once every requested vuln class's own
-``agents.base.ExploitAgent.run()`` call, phase 1 AND phase 2 both, has fully finished), phase 1's
-own canary for a given payload_id is not retained anywhere retrievable
-(``agents.base.AgentRunResult``/``HttpCallRecord`` keeps no canary at all -- see
+DESIGN DECISION -- an independent, freshly-planted canary per DOM check, never phase-1's
+own: by the time this module runs (see ``orchestrator.graph``'s own ``_run_dom_checker``, called
+from ``_verify_and_aggregate_node`` -- the exact LangGraph fan-in point that only executes once
+every requested vuln class's own ``agents.base.ExploitAgent.run()`` call, phase 1 AND phase 2 both,
+has fully finished), phase 1's own canary for a given payload_id is not retained anywhere
+retrievable (``agents.base.AgentRunResult``/``HttpCallRecord`` keeps no canary at all -- see
 ``orchestrator.graph``'s own documented "CANARY-PROVENANCE GAP"), and the one place it could be
-recovered from -- the mitmproxy flow log -- is frequently not configured/reachable at all in
-this project's own repeatedly-documented environment reality (``api/main.py``'s own
-``FLOWS_ROOT_ENV`` comment; ``verifier/verify.py``'s own module docstring), which would make a
-"reuse phase 1's canary" design silently inert, and untestable, in exactly the deployment shape
-this task needs proven. Instead, this module plants (for a "stored" template) and/or navigates
-(for everything else) with its OWN fresh, independent, per-detonation canary -- consistent with
-``sandbox/README.md`` Sec5's own canary design rule ("planted by the exploit attempt itself... a
-fresh, per-detonation nonce"), which this module's own browser-driven navigation/POST squarely
-is: a second, independently real detonation attempt, not a mere read of the first one's already-
-collected evidence.
+recovered from -- the mitmproxy flow log -- may not be configured or reachable, which would make
+reusing phase 1's canary silently inert. Instead, this module plants (for a "stored" template)
+and/or navigates (for everything else) with its OWN fresh, independent, per-detonation canary --
+consistent with ``sandbox/README.md`` Sec5's own canary design rule ("planted by the exploit
+attempt itself... a fresh, per-detonation nonce"), which this module's own browser-driven
+navigation/POST squarely is: a second, independently real detonation attempt, not a mere read of
+the first one's already- collected evidence.
 
-A REAL, EMPIRICALLY-FOUND CORRECTION TO ``agents/payloads/xss.py``'s OWN DOCUMENTED ASSUMPTION
-(flagged here, not silently fixed in that file -- it is not this module's own file, and the fix
-belongs in the ROUTING table below, not in the payload template itself): that module's
-``juiceshop_stored_xss_feedback_nested_tag_evasion`` template describes its own render location
-only as "e.g. the landing-page feedback carousel", explicitly unverified. Checked directly
-against the real, running ``sentinelgate-juice-shop`` v20.3.0 container in this session (the
-``sandbox/README.md`` Sec6 documented ephemeral-probe-container pattern): no "carousel" string
-exists anywhere in the served Angular bundle at all -- that example does not match this version.
-The real, only place a ``Feedback.comment`` is ever rendered back is the Angular
-``administration`` route: the compiled router config contains literally
-``{path:'administration',component:Su,canActivate:[cs]}``, and that guard's own compiled body
-decodes the session token and requires ``data.role === admin``. This module still routes the
-second-phase navigation there (it is the real, architecturally correct sink -- confirmed, not
-guessed), but this means that ONE template's DOM check will realistically keep coming back
-``not_executed`` (or land on a forbidRoute-redirected page, which should also read as
-``not_executed``) for as long as nothing in ``agents/base.py``/this orchestrator ever
-establishes an authenticated admin session -- flagged plainly, in this task's final response too,
-not silently special-cased or hidden. Adding an admin-login step is a separate feature, out of
-this task's own scope (wiring the DOM check itself).
+RENDER LOCATION OF JUICE SHOP'S STORED FEEDBACK XSS: in v20.3.0 a ``Feedback.comment`` is rendered
+only on the Angular ``administration`` route, not in the landing-page carousel that
+``agents/payloads/xss.py`` gives as an example for
+``juiceshop_stored_xss_feedback_nested_tag_evasion``. This module navigates to that route, but its
+guard requires an admin session (``data.role === admin``), which nothing in ``agents/base.py`` or
+this orchestrator establishes. That template's DOM check will therefore realistically come back
+``not_executed``.
 
-KNOWN, FLAGGED LIMITATION -- flow-log attribution of this module's own traffic: every other
+KNOWN LIMITATION -- flow-log attribution of this module's own traffic: every other
 piece of this project's traffic carries ``X-SentinelGate-Scan-Id``/``-Vuln-Class``/``-Payload-Id``/
 ``-Agent-Id`` control headers (``agents.base.ExploitAgent._control_headers``) so
 ``telemetry/mitmproxy/addons/policy_core.py`` can attribute a flow to the right scan in its own
 log. ``verifier.playwright_check.check_dom_script_executed`` offers no header-injection hook at
-all on its real (non-``browser_launcher``) Playwright path (read directly, not assumed) -- so
-this module's own browser-driven GET/navigation traffic is NOT attributable to this scan in the
-flow log (it will land in ``policy_core.py``'s own ``"_unscoped"`` bucket). This does NOT affect
-the DOM evidence itself (the one piece of information this module hands back --
-``PlaywrightCheckResult.status`` -- never depends on flow-log attribution at all; see "HOW THE
-DOM CHECK ACTUALLY FEEDS..." above) and does NOT get the traffic blocked (confirmed directly
-against ``policy_core.py``: allow/deny is resolved purely from allowlist/IP matching, never from
-control-header presence). It only means this module's OWN plant/navigation requests will never
-show up under THIS scan's own ``<scan_id>.jsonl`` coverage view. This module's OWN, separate
-plant step (``_plant_stored_payload``, built on plain ``httpx``, not Playwright) DOES carry the
-real control headers, since that request is built directly by this module and not handed off to
-``verifier.playwright_check`` at all.
+all on its real (non-``browser_launcher``) Playwright path -- so this module's own browser-driven
+GET/navigation traffic is NOT attributable to this scan in the flow log (it will land in
+``policy_core.py``'s own ``"_unscoped"`` bucket). This does NOT affect the DOM evidence itself (the
+one piece of information this module hands back -- ``PlaywrightCheckResult.status`` -- never
+depends on flow-log attribution at all; see "HOW THE DOM CHECK ACTUALLY FEEDS..." above) and does
+NOT get the traffic blocked (confirmed directly against ``policy_core.py``: allow/deny is resolved
+purely from allowlist/IP matching, never from control-header presence). It only means this module's
+OWN plant/navigation requests will never show up under THIS scan's own ``<scan_id>.jsonl`` coverage
+view. This module's OWN, separate plant step (``_plant_stored_payload``, built on plain ``httpx``,
+not Playwright) DOES carry the real control headers, since that request is built directly by this
+module and not handed off to ``verifier.playwright_check`` at all.
 """
 from __future__ import annotations
 
@@ -138,7 +110,7 @@ DEFAULT_WAIT_AFTER_LOAD_MS = 750
 
 #: This module's own, independent plant traffic needs a stable agent_id distinct from
 #: "<vuln_class>-static-agent" (agents.base.ExploitAgent.run()'s own default) so a real flow log
-#: can tell the two apart -- see module docstring's "KNOWN, FLAGGED LIMITATION".
+#: can tell the two apart -- see module docstring's "KNOWN LIMITATION".
 DOM_CHECK_AGENT_ID = "xss-dom-verifier"
 
 
@@ -152,7 +124,7 @@ def _needs_dom_check(template: PayloadTemplate) -> bool:
 
 def _build_navigation_url(base_url: str, path: str, query_params: Mapping[str, str]) -> str:
     """``base_url + path [+ '?' + urlencoded(query_params)]`` -- deliberately plain string
-    concatenation, NOT httpx's own URL/query building. Confirmed directly (not guessed): an
+    concatenation, NOT httpx's own URL/query building. An
     httpx ``Client.request(url=..., params=...)`` call merges ``params`` into the URL's query
     component in RFC 3986 order (``scheme://host/path?query#fragment``), which would silently
     relocate an appended query string to BEFORE a literal ``#`` already present in ``path``
@@ -182,8 +154,8 @@ def _control_headers(scan_id: str, payload_id: str) -> dict[str, str]:
 
 
 def _default_http_client_factory(target: TargetConfig, timeout_s: float = DEFAULT_PLANT_TIMEOUT_S) -> httpx.Client:
-    """Matches agents.base.ExploitAgent._default_http_client_factory's own real shape (confirmed
-    directly against that function, not guessed) -- same proxy convention, same
+    """Matches agents.base.ExploitAgent._default_http_client_factory's own shape
+    -- same proxy convention, same
     no-auto-redirect posture (POLICY.md Sec3.3: every hop must be independently re-checkable by
     the proxy, never silently chased client-side). ``timeout_s`` is a second, defaulted
     parameter (agents.base's own version hardcodes 30.0) purely so :func:`check_xss_dom_findings`

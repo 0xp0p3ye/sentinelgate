@@ -6,14 +6,14 @@ fixed, operator-authored system prompt + best-effort RAG grounding
 (``agents.grounding.ground_with_rag``). See agents/base.py's module docstring for the two-phase
 run this agent actually executes.
 
-Per ``agents/payloads/rce.py``'s own module docstring (confirmed on disk, not just taken on
-trust): this vuln class is DVWA-primary. Juice Shop has no OS-command-injection surface at all
-(its image is built ``FROM gcr.io/distroless/nodejs24-debian13`` -- no shell); its two templates
-instead target a documented Function-constructor/vm2 sandbox-escape (CWE-94, not CWE-78) against
-a deprecated endpoint, still classified ``vuln_class="rce"`` per the schema's broader "remote code
-execution / OS command injection" wording. This agent's system prompt reflects that distinction so
-the model does not waste its adaptive-phase turns looking for a shell-based injection point on a
-target that structurally cannot have one.
+Per ``agents/payloads/rce.py``'s module docstring, this vuln class is DVWA-primary. Juice Shop has
+no OS-command-injection surface at all (its image is built
+``FROM gcr.io/distroless/nodejs24-debian13`` -- no shell); its two templates instead target
+a documented Function-constructor/vm2 sandbox-escape (CWE-94, not CWE-78) against a deprecated endpoint, still
+classified ``vuln_class="rce"`` per the schema's broader "remote code execution / OS command
+injection" wording. This agent's system prompt reflects that distinction so the model does not waste
+its adaptive-phase turns looking for a shell-based injection point on a target that structurally
+cannot have one.
 """
 from __future__ import annotations
 

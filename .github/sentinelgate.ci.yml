@@ -1,28 +1,13 @@
-# .github/sentinelgate.ci.yml -- the target config ci-cd.yml's own sample job points at.
+# Target config used by .github/workflows/ci-cd.yml.
 #
-# NOT a replacement for the repo-root `sentinelgate.yml` (that file stays the canonical
-# zero-config/local-Ollama example -- unmodified by this task, and another task may be
-# actively editing it) -- this is a SEPARATE, CI-specific config, because a GitHub-hosted
-# `ubuntu-latest` runner has no local Ollama to fall back to and this repo's own
-# `guardrails/default_config.json` now enables cloud opt-in ONLY for `provider=openai` with
-# `cloud_opt_in.scope=planning_and_raw_content` (read in full before writing this -- confirmed
-# live, inside the built image, via `api.main.GUARDRAIL_CONFIG['llm_routing']['cloud_opt_in']`,
-# see this task's final response). `agents/base.py`'s own adaptive-investigation LLM calls are
-# ALWAYS routed through `guardrails.llm_routing.route_content(..., "raw_hostile_content", ...)`
-# (confirmed by grep, not assumed) -- that tier requires the REQUEST to independently also carry
-# `scope: planning_and_raw_content` + `raw_content_tradeoff_acknowledged: true`, not just a
-# non-local `provider`. The repo-root `sentinelgate.yml` sets neither, so pointing this workflow
-# at it with only a `--llm-provider openai` override would still send every real
-# exploit-generation call to local Ollama -- unreachable here -- not to the cloud key this
-# workflow actually provisions. This file supplies both, so the CLI's own `--llm-provider openai`
-# / `--llm-api-key-env` overrides (from action.yml's inputs) layer onto a config that already
-# satisfies the REQUEST side of that tier too.
+# Separate from the repo-root `sentinelgate.yml` (the zero-config, local-Ollama example) because a
+# GitHub-hosted runner has no local Ollama. The agents' adaptive LLM calls are routed as
+# `raw_hostile_content`, which needs `scope: planning_and_raw_content` and
+# `raw_content_tradeoff_acknowledged: true` on the request itself; a `--llm-provider openai` override
+# alone is not enough. `guardrails/default_config.json` must also allow cloud opt-in for the provider.
 #
-# `raw_content_tradeoff_acknowledged_at` is deliberately NOT set here -- cli.py (read in full for
-# this task) auto-stamps the real current UTC time onto this exact field whenever
-# `raw_content_tradeoff_acknowledged=true` is set but no explicit timestamp is already present
-# (api/openapi.yaml's own LlmConfig requires a real, non-synthesized value here; this invocation
-# is genuinely when that acknowledgment is being exercised).
+# `raw_content_tradeoff_acknowledged_at` is deliberately not set here: cli.py stamps the current UTC
+# time when the flag is true and no timestamp is given.
 
 target:
   ref: ./sandbox/juice-shop/docker-compose.fragment.yml

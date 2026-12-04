@@ -17,10 +17,8 @@ Modules:
   - ``verify``           -- orchestrates the above into one schema-valid
                             ``api/evidence_report.schema.json`` ``Finding`` per vuln class.
 
-See each module's own docstring for what was verified, how, and what could not be verified
-without the live stack (no Docker containers, no Postgres, no Qdrant, no Ollama models, and
-no Playwright browser binaries were available in the environment this was built in -- see
-``verifier/tests/`` and this task's final response for specifics).
+``verifier/tests/`` runs without the live stack (no Docker containers, databases, models or browser
+binaries needed).
 """
 from __future__ import annotations
 

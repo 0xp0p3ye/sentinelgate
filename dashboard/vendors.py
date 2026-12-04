@@ -1,24 +1,13 @@
 """dashboard/vendors.py -- CRUD over db/schema.sql's `llm_vendors` table.
 
-NOT YET consumed by any scan: orchestrator/ and agents/ are out of this
-task's scope (owned elsewhere), so nothing in this project's actual scan
-pipeline reads this table yet. Adding a vendor here registers it in the
-durable store only -- "add more API keys or vendors for the app to use"
-is, as of this module, only the storage/management half of that request;
-wiring a scan's real LLM call to pick a vendor from this table is a
-separate, not-yet-built integration task. Flagged here, in
-dashboard/api.py, and in this task's final write-up so it is not mistaken
-for already working end-to-end.
+NOT YET consumed by any scan: nothing in the scan pipeline (orchestrator/,
+agents/) reads this table. Adding a vendor here registers it in the durable
+store only; a scan's LLM calls do not pick a vendor from it.
 
-Deliberately NOT added to db/repository.py, for the exact reason
-dashboard/queries.py's own module docstring already gives for itself: that
-module is a separate, already-finished, already-tested deliverable built
-by another agent in this same workflow, and this task owns dashboard/ and
-db/schema.sql (additively), not db/repository.py's own code.
+Dashboard-only, so it lives here rather than in db/repository.py (same split
+as dashboard/queries.py).
 
-SECURITY -- read this before changing anything below (this task's own
-brief called this out as non-negotiable for "best standard" on a feature
-that manages API keys):
+SECURITY -- read this before changing anything below:
 
   * A raw API key (`raw_api_key` below) is encrypted via dashboard/crypto.py
     THE MOMENT it is known, before it is placed into any dict that reaches
@@ -60,25 +49,16 @@ that manages API keys):
     server they control, and exfiltrate whatever that variable holds in
     this process's environment.
 
-    CLOSED (2026-10-31) via an opt-in ALLOWlist, exactly the fix this
-    module's own prior write-up named as the real one:
-    `DASHBOARD_VENDOR_ENV_VAR_ALLOWLIST`, a comma-separated list of the
-    ONLY `api_key_env_var` names an operator permits (e.g.
-    `GROQ_API_1,GROQ_API_2,GROQ_API_3,NVIDIA_NIM_API_KEY`). Deliberately
-    opt-in, not on-by-default, for backward compatibility with this
-    module's own already-written tests and this prototype's own ease-of-
-    demo default (adding a vendor must keep working with zero extra setup
-    for a reviewer who never heard of this env var) -- but once an
-    operator sets it (to ANYTHING, including an empty string), this
-    module switches from "deny a short list, allow everything else" to
-    "allow only this list," and the denylist above still applies
-    independently and first, so a misconfigured allowlist that happens to
-    include e.g. `DASHBOARD_ADMIN_TOKEN` is still refused. Unset (the
-    out-of-the-box default) keeps today's original, broader behavior --
-    a real residual risk in that default mode, same as before, but now an
-    operator who wants "best standard" has a one-line way to actually
-    close it rather than just a note saying so. Set this for the real
-    validation run queued after this build.
+    To close the path, set `DASHBOARD_VENDOR_ENV_VAR_ALLOWLIST`: a
+    comma-separated list of the ONLY `api_key_env_var` names an operator
+    permits (e.g. `GROQ_API_1,GROQ_API_2,GROQ_API_3,NVIDIA_NIM_API_KEY`).
+    Once it is set (to ANYTHING, including an empty string), this module
+    switches from "deny a short list, allow everything else" to "allow only
+    this list". The denylist above still applies independently and first, so
+    an allowlist that mistakenly includes e.g. `DASHBOARD_ADMIN_TOKEN` is
+    still refused. The allowlist is opt-in so that adding a vendor works with
+    no extra setup; leaving it unset keeps the exfiltration risk described
+    above, so set it for any non-demo deployment.
 
 Validation lives here, mirroring db/schema.sql's llm_vendors CHECK
 constraints ONE-FOR-ONE (see that table's own comment for why each rule
@@ -238,17 +218,14 @@ def _validate_combination(
     """Mirrors db/schema.sql's llm_vendors CHECK constraints one-for-one --
     intentionally the SAME set of rules stated twice (Python first, SQL as
     the fail-closed backstop), not two independently-invented rule sets
-    that could drift apart (the exact drift class
-    guardrails/POLICY.md Sec4.3(c) already found and fixed once elsewhere
-    in this project, per db/repository.py's own docstring).
+    that could drift apart.
 
     `base_url` is deliberately NOT validated here at all -- see
     db/schema.sql's llm_vendors comment for why "required unless this is
     really OpenAI/Anthropic proper" has no column in this table to test
     against, and is therefore not enforced anywhere, Python or SQL.
 
-    `vendor_label` IS validated here (blank-after-trim), a real gap an
-    advisor review caught: Pydantic's `min_length=1` on the request model
+    `vendor_label` IS validated here (blank-after-trim): Pydantic's `min_length=1` on the request model
     accepts a whitespace-only string (e.g. "   ", length 3), which would
     otherwise reach db/schema.sql's llm_vendors_vendor_label_not_blank
     CHECK as an unhandled psycopg.errors.CheckViolation -- a raw 500, not
@@ -394,13 +371,9 @@ async def create_vendor(
     raises.
 
     A `raw_api_key` supplied alongside any `api_key_source` OTHER than
-    'encrypted' is a 422, not a silent drop -- an advisor-caught gap: this
-    function used to just ignore `raw_api_key` whenever api_key_source
-    wasn't 'encrypted', so a caller who e.g. set api_key_source='env_var'
-    but ALSO pasted a key (a plausible mistake, not malice) would get back
-    a 201 with `configured: true` and never learn their key was discarded
-    -- indistinguishable, from the response alone, from it having actually
-    been stored.
+    'encrypted' is a 422, not a silent drop: a caller who e.g. set
+    api_key_source='env_var' but ALSO pasted a key would otherwise get back
+    a 201 with `configured: true` and never learn their key was discarded.
     """
     if raw_api_key and api_key_source != "encrypted":
         raise VendorValidationError(
@@ -504,21 +477,19 @@ async def update_vendor(
         CHECK constraints for the new api_key_source.
       * An EXPLICIT `null` in the request body for any NOT NULL column
         (`vendor_label`, `provider_type`, `api_key_source`, `enabled`) is
-        rejected as a clean 422 here, before it ever reaches the UPDATE --
-        an advisor-caught gap: `exclude_unset=True` keeps a field the
-        caller explicitly sent as `null` (as opposed to one never sent at
-        all), so a bare `{"vendor_label": null}` would otherwise merge
-        straight into `merged` and hit a psycopg.errors.NotNullViolation
-        as an unhandled 500.
-      * Supplying `raw_api_key` always clears any existing
-        `api_key_env_var` too (not just setting api_key_source=
-        'encrypted') -- an advisor-caught gap: a vendor currently sourced
-        from `api_key_source='env_var'` that receives a fresh raw key
-        would otherwise keep its OLD api_key_env_var value in `merged`
-        while api_key_source flips to 'encrypted', which
-        llm_vendors_encrypted_source_shape correctly refuses (encrypted
-        must not also carry an env var name) -- a 422 for a perfectly
-        reasonable "just rotate to a pasted key" request.
+        rejected as a clean 422 here, before it ever reaches the UPDATE:
+        `exclude_unset=True` keeps a field the caller explicitly sent as `null`
+        (as opposed to one never sent at all), so a bare
+        `{"vendor_label": null}` would otherwise merge straight into `merged` and hit a
+        psycopg.errors.NotNullViolation as an unhandled 500.
+      * Supplying `raw_api_key` always clears any existing `api_key_env_var`
+        too (not just setting api_key_source='encrypted'): a vendor currently
+        sourced from `api_key_source='env_var'` that receives a fresh raw key
+        would otherwise keep its OLD api_key_env_var value in `merged` while
+        api_key_source flips to 'encrypted', which
+        llm_vendors_encrypted_source_shape correctly refuses (encrypted must
+        not also carry an env var name) -- a 422 for a perfectly reasonable
+        "just rotate to a pasted key" request.
     """
     current = await _get_vendor_row_internal(conn, vendor_id)
     if current is None:
@@ -540,15 +511,12 @@ async def update_vendor(
         )
 
     # A raw_api_key supplied alongside an EXPLICIT, contradicting
-    # api_key_source in the same request is a 422, not a silent override
-    # -- an advisor-caught gap: this function used to unconditionally
-    # force api_key_source to 'encrypted' whenever raw_api_key was given,
-    # even overriding an explicit `{"api_key_source": "none", "api_key":
-    # "..."}` in the very same request without telling the caller their
-    # own explicit choice was discarded. Omitting api_key_source entirely
-    # while supplying raw_api_key is still the supported "just rotate my
-    # key" shortcut (handled further below) -- only an EXPLICIT, conflicting
-    # value in `updates` is rejected here.
+    # api_key_source in the same request (e.g.
+    # `{"api_key_source": "none", "api_key": "..."}`) is a 422, not a silent override of the caller's
+    # explicit choice. Omitting api_key_source entirely while supplying
+    # raw_api_key is still the supported "just rotate my key" shortcut (handled
+    # further below) -- only an EXPLICIT, conflicting value in `updates` is
+    # rejected here.
     if raw_api_key and updates.get("api_key_source") not in (None, "encrypted"):
         raise VendorValidationError(
             f"api_key was supplied but api_key_source={updates['api_key_source']!r} "

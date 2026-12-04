@@ -1,24 +1,19 @@
 """dashboard/api.py -- SentinelGate dashboard backend (FastAPI).
 
-Separate app from the per-scan orchestrator API (api/openapi.yaml): that one
-is ephemeral, spun up fresh by the CLI/Docker image for the lifetime of one
-scan; this one is long-lived and Postgres-backed, and is the durable system
-of record docs/api-contract.md Sec3a/Sec5 resolved on 2026-10-31 (see
-to-do.md): every evidence report POSTed here is retained keyed by
-(commit_sha|image_digest), and this is the one place a human_review decision
-is recorded. Reporting-only otherwise -- this service does NO scan
-configuration: target selection, budgets, and LLM routing stay entirely
-CI-workflow-file driven (docs/api-contract.md Sec3a's own words, restated
-here because it is this file's single most important scope boundary).
+Separate app from the per-scan orchestrator API (api/openapi.yaml): that one is
+ephemeral, spun up fresh by the CLI/Docker image for the lifetime of one scan;
+this one is long-lived and Postgres-backed, and is the durable system of record
+described in docs/api-contract.md Sec3a/Sec5: every evidence report POSTed here
+is retained keyed by (commit_sha|image_digest), and this is the one place a
+human_review decision is recorded. Reporting-only otherwise -- this service
+does NO scan configuration: target selection, budgets, and LLM routing stay
+entirely CI-workflow-file driven (docs/api-contract.md Sec3a).
 
-Endpoints (see this task's brief, and guardrails/POLICY.md Sec6.3 for the
-exact /reviews* contract):
-  GET  /healthz           -- liveness probe (not part of the brief; cheap,
-                              standard, harmless to include).
+Endpoints (see guardrails/POLICY.md Sec6.3 for the exact /reviews* contract):
+  GET  /healthz           -- liveness probe.
   GET  /scans              -- paginated scan history.
   GET  /scans/{scan_id}    -- one scan's own status + (if stored) its report.
-  GET  /scans/{scan_id}/trace -- APPENDED BY A LATER TASK ("model thinking"
-                              visibility): the recorded LLM tool-calling
+  GET  /scans/{scan_id}/trace -- the recorded LLM tool-calling
                               transcript for this scan's agents, if one was
                               recorded -- see that endpoint's own docstring.
                               404s cleanly for a scan that predates this
@@ -32,11 +27,11 @@ exact /reviews* contract):
   POST /ingest              -- what the orchestrator POSTs once a scan ends
                               (api/dashboard_post.schema.json).
 
-APPENDED BY A LATER TASK -- config (vendor/API-key registry) + realtime
-analytics. Every `/config/*` route (read AND write) is gated behind
-dashboard.auth.require_admin (see that module's docstring for why this
-dashboard's other endpoints stay unauthenticated but this surface does
-not); `/analytics/*` stays exactly as open as the rest of this file:
+Config (vendor/API-key registry) and realtime analytics. Every `/config/*`
+route (read AND write) is gated behind dashboard.auth.require_admin (see that
+module's docstring for why this dashboard's other endpoints stay
+unauthenticated but this surface does not); `/analytics/*` stays exactly as
+open as the rest of this file:
   GET  /config              -- read-only guardrail-policy config view
                               (guardrails.config_loader.load_config()) --
                               SURFACES budgets/target_allowlist/llm_routing/
@@ -57,38 +52,28 @@ not); `/analytics/*` stays exactly as open as the rest of this file:
                               docstring for why, not Postgres LISTEN/
                               NOTIFY). Open; never carries vendor/key data.
 
-NOT YET wired: nothing in this repo's actual scan pipeline (orchestrator/,
-agents/ -- both out of this task's scope) reads the llm_vendors table this
-registry writes to. Adding a vendor here is the storage/management half of
-"add more API keys or vendors for the app to use"; the other half --
-wiring a scan to actually pick a vendor from this table -- is a separate,
-not-yet-built integration task. See dashboard/vendors.py's own docstring
-and this task's final write-up.
+NOT YET wired: nothing in the scan pipeline (orchestrator/, agents/) reads
+the llm_vendors table this registry writes to. Adding a vendor here stores
+it; a scan does not yet pick a vendor from that table.
 
-Ground truth this file was written against: api/evidence_report.schema.json,
+Related contracts: api/evidence_report.schema.json,
 api/dashboard_post.schema.json, docs/api-contract.md Sec1/Sec3/Sec3a/Sec5,
 guardrails/POLICY.md Sec6 (the R1-R9 outcome table and its Sec6.2/6.3 async
-contract), db/repository.py, dashboard/queries.py.
+contract).
 
-Run (from the repo root, same convention as the orchestrator's own
-documented `uvicorn api.main:app` -- docker-compose.yml's header comment).
-`guardrails/requirements.txt`/`agents/requirements.txt` were added to this
-line by the later task that added GET /config and dashboard/vendor_test.py
--- this service now imports guardrails.config_loader and
-agents.llm_client, which it did not before:
+Run (from the repo root):
 
     pip install -r dashboard/requirements.txt -r db/requirements.txt -r guardrails/requirements.txt -r agents/requirements.txt
     uvicorn dashboard.api:app --host 0.0.0.0 --port 8090 --reload --env-file .env
 
-`--env-file .env` is also new advice from that same task: uvicorn does not
-load a `.env` file on its own, so DASHBOARD_ENCRYPTION_KEY/
-DASHBOARD_ADMIN_TOKEN (dashboard/crypto.py, dashboard/auth.py) and any
-GROQ_API_*/NVIDIA_NIM_API_KEY-style vendor env vars appear "unset" to this
-process without it. `--reload` ALSO means both of those generated secrets
-regenerate on every reload (and, with `--workers N > 1`, every worker
-process generates and prints its OWN independent key/token -- set both
-env vars explicitly for any multi-worker or any production deployment,
-or admin requests will 401 depending which worker handled them, and a key
+`--env-file .env` is needed because uvicorn does not load a `.env` file on its
+own, so DASHBOARD_ENCRYPTION_KEY/DASHBOARD_ADMIN_TOKEN (dashboard/crypto.py,
+dashboard/auth.py) and any GROQ_API_*/NVIDIA_NIM_API_KEY-style vendor env vars
+appear "unset" to this process without it. `--reload` ALSO means both of those
+generated secrets regenerate on every reload (and, with `--workers N > 1`,
+every worker process generates and prints its OWN independent key/token -- set
+both env vars explicitly for any multi-worker or any production deployment, or
+admin requests will 401 depending which worker handled them, and a key
 encrypted by one worker cannot be decrypted by another).
 
 Port 8090 is this service's own choice, deliberately distinct from 8080
@@ -145,10 +130,7 @@ _DASHBOARD_POST_SCHEMA: dict[str, Any] = json.loads((API_DIR / "dashboard_post.s
 # written so standard URI resolution (RFC 3986) against dashboard_post's own
 # $id reproduces evidence_report's $id exactly -- registering the evidence
 # schema under its own $id is therefore sufficient; no filesystem-path
-# trickery needed. Verified empirically before relying on it here (see this
-# task's own write-up: a payload with report.llm deliberately omitted was
-# confirmed rejected, and a bad date-time was confirmed rejected, i.e. the
-# cross-file $ref really does resolve and format assertion really is on).
+# trickery needed.
 _SCHEMA_REGISTRY = Registry().with_resource(
     _EVIDENCE_SCHEMA["$id"], Resource.from_contents(_EVIDENCE_SCHEMA)
 )
@@ -157,18 +139,16 @@ _DASHBOARD_POST_VALIDATOR = jsonschema.Draft202012Validator(
     registry=_SCHEMA_REGISTRY,
     format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER,
 )
-# KNOWN GAP, flagged rather than silently relied on: jsonschema's
-# FORMAT_CHECKER only actually validates the formats it has a registered
-# checker for. In this project's current environment, 'uuid' and
-# 'date-time' are registered (the latter via the installed
-# rfc3339-validator) and so ARE enforced below; 'uri-reference' (used by
-# raw_data_ref/agent_trace_ref/coverage_ref) has NO registered checker here
-# (rfc3986-validator is not installed in this shared interpreter) and so is
-# silently annotation-only for this specific format, same as if format
-# assertion were off entirely -- scoped to that one format only. See this
-# task's final write-up.
+# KNOWN GAP: jsonschema's FORMAT_CHECKER only actually validates the formats it
+# has a registered checker for. 'uuid' and 'date-time' are registered (the
+# latter via the installed rfc3339-validator) and so ARE enforced below;
+# 'uri-reference' (used by raw_data_ref/agent_trace_ref/coverage_ref) has no
+# checker unless rfc3986-validator (dashboard/requirements.txt) is installed,
+# and is otherwise annotation-only.
 
-DEFAULT_CORS_ORIGINS = "http://localhost:5173"
+# The dashboard UI's dev server (dashboard/frontend/). Override with the
+# comma-separated DASHBOARD_CORS_ORIGINS env var.
+DEFAULT_CORS_ORIGINS = "http://localhost:3000"
 _COMMIT_SHA_PATTERN = r"^[0-9a-f]{7,40}$"
 _IMAGE_DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
 
@@ -182,14 +162,13 @@ _IMAGE_DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # max_size=10 (open_pool's own default is min_size=1, max_size unset --
     # psycopg_pool defaults an unset max_size to min_size, i.e. a pool of
-    # exactly ONE connection total; confirmed empirically, not assumed).
-    # With max_size=1, GET /analytics/stream's own per-poll-tick
-    # pool.connection() borrow (see get_pool/_sse_generator below) would
-    # starve every concurrently-running endpoint -- including this same
-    # dashboard's other GET requests -- down to a single shared
-    # connection the instant even one SSE client is connected. Passed as
-    # a kwarg through open_pool's existing **kwargs passthrough -- no
-    # edit to db/repository.py needed.
+    # exactly ONE connection total). With max_size=1, GET /analytics/stream's
+    # own per-poll-tick pool.connection() borrow (see get_pool/_sse_generator
+    # below) would starve every concurrently-running endpoint -- including this
+    # same dashboard's other GET requests -- down to a single shared connection
+    # the instant even one SSE client is connected. Passed as a kwarg through
+    # open_pool's existing **kwargs passthrough -- no edit to db/repository.py
+    # needed.
     pool = repository.open_pool(max_size=10)
     # wait=False: schedules background connection attempts and returns
     # immediately -- never blocks app startup even if Postgres is down.
@@ -273,8 +252,7 @@ class ReviewDecisionRequest(BaseModel):
     here at the Pydantic layer. Both rules already live, single-sourced, in
     db/repository.py's `_require_commit_or_digest`/`_validate_review_decision`
     (POLICY.md Sec6.2.4-5) -- re-stating either one in a second place risks
-    exactly the kind of two-named-same-rule drift POLICY.md Sec4.3(c)
-    already found and fixed once for `confidence_threshold`. This model
+    the two definitions drifting apart. This model
     only enforces types/presence/enum membership; record_human_review
     enforces the business rules, before touching the database either way.
     """
@@ -518,7 +496,7 @@ async def list_scans_endpoint(
     offset: int = Query(default=0, ge=0),
     conn: psycopg.AsyncConnection = Depends(get_conn),
 ) -> dict[str, Any]:
-    """Paginated scan history -- this task's GET /scans."""
+    """Paginated scan history."""
     items = await queries.list_scans(conn, limit=limit, offset=offset)
     total = await queries.count_scans(conn)
     return {"items": items, "total": total, "limit": limit, "offset": offset}
@@ -529,7 +507,7 @@ async def get_scan_endpoint(
     scan_id: uuid.UUID,
     conn: psycopg.AsyncConnection = Depends(get_conn),
 ) -> dict[str, Any]:
-    """One scan's own status, plus its report if stored -- this task's GET /scans/{scan_id}.
+    """One scan's own status, plus its report if stored.
 
     See dashboard/queries.py's get_scan_detail docstring for exactly when
     the returned report's findings carry a merged `human_review` overlay
@@ -545,37 +523,27 @@ async def get_scan_endpoint(
 # ============================================================================
 # GET /scans/{scan_id}/trace -- the recorded LLM tool-calling transcript.
 #
-# APPENDED BY A LATER TASK ("model thinking" visibility): reads
-# agent_traces/<scan_id>.json (orchestrator/report_builder.py's
-# persist_agent_trace -- the SAME documented-placeholder local-filesystem
-# store that module already writes; this is its first read-side
-# counterpart anywhere in this codebase). Deliberately independent of
-# Postgres (no Depends(get_conn)) -- a trace file can exist even for a
-# scan_id this dashboard's own DB has never heard of (ingest not yet
-# landed, or a DB that was reset/pointed elsewhere), and this endpoint's
-# only job is "does this exact file exist, and is it valid JSON" -- it
-# must never block on an unrelated dependency to answer that.
+# Reads agent_traces/<scan_id>.json, written by
+# orchestrator/report_builder.py's persist_agent_trace. Deliberately
+# independent of Postgres (no Depends(get_conn)): a trace file can exist even
+# for a scan_id this dashboard's own DB has never heard of (ingest not yet
+# landed, or a DB that was reset/pointed elsewhere).
 #
-# PATH SAFETY, stated plainly: the file path below is built ONLY from
-# `scan_id` (typed uuid.UUID on the route -- FastAPI/Pydantic rejects
-# anything that is not a well-formed UUID before this function body ever
-# runs, and uuid.UUID's own str() always renders the canonical, lowercase,
-# hyphenated form regardless of the input's case/representation, so the
-# resulting filename can never contain a path separator or a ".."
-# segment) plus this trace dir -- NEVER from a stored report's own
-# `agent_trace_ref` string. That field is only `uri-reference`-FORMATTED
-# in api/evidence_report.schema.json, and this file's own module
-# docstring already flags that format assertion is NOT actually enforced
-# for uri-reference in this environment (no rfc3986-validator installed
-# here); separately, POST /ingest -- the only way a value ever reaches
-# that column -- is itself unauthenticated. Trusting that string as a
-# filesystem path would be an arbitrary-file-read primitive (e.g. a
-# crafted report whose agent_trace_ref reads "../../.env", which holds
-# this project's own GROQ/NVIDIA API keys). Building the path strictly
-# from the UUID-typed route parameter instead closes that off
-# structurally, not by convention -- confirmed directly, not assumed: see
-# this task's own test for a scan_id containing no path-traversal-capable
-# characters by construction.
+# PATH SAFETY: the file path below is built ONLY from `scan_id` (typed
+# uuid.UUID on the route -- FastAPI/Pydantic rejects anything that is not a
+# well-formed UUID before this function body ever runs, and uuid.UUID's own
+# str() always renders the canonical, lowercase, hyphenated form regardless of
+# the input's case/representation, so the resulting filename can never contain
+# a path separator or a ".." segment) plus this trace dir -- NEVER from a
+# stored report's own `agent_trace_ref` string. That field is only
+# `uri-reference`-FORMATTED in api/evidence_report.schema.json, and that format
+# is not enforced unless rfc3986-validator is installed (see the FORMAT_CHECKER
+# note near the top of this file); separately, POST /ingest -- the only way a
+# value ever reaches that column -- is itself unauthenticated. Trusting that
+# string as a filesystem path would be an arbitrary-file-read primitive (e.g. a
+# crafted report whose agent_trace_ref reads "../../.env", which holds this
+# project's own GROQ/NVIDIA API keys). Building the path strictly from the
+# UUID-typed route parameter closes that off structurally.
 # ============================================================================
 
 
@@ -632,7 +600,7 @@ async def get_scan_trace_endpoint(scan_id: uuid.UUID) -> Any:
     ran) are BOTH passed through as-is -- this endpoint does not assume
     either shape or reshape one into the other; the frontend is
     responsible for handling both (see
-    ``dashboard/frontend/src/components/AgentTrace.jsx``).
+    ``agent-trace.tsx`` in dashboard/frontend).
     """
     trace_path = _resolve_trace_path(str(scan_id))
     try:
@@ -660,7 +628,7 @@ async def get_report_by_build_endpoint(
     image_digest: str | None = Query(default=None, pattern=_IMAGE_DIGEST_PATTERN),
     conn: psycopg.AsyncConnection = Depends(get_conn),
 ) -> dict[str, Any]:
-    """Full evidence report by build -- this task's GET /reports/by-build.
+    """Full evidence report by build.
 
     This is the "recheck" read path (docs/api-contract.md Sec3a): a GET
     against already-stored state (the latest-reported scan for this build,
@@ -668,9 +636,7 @@ async def get_report_by_build_endpoint(
     a new scan. It does NOT itself re-derive gate_verdict from the merged
     decisions by re-running guardrails/POLICY.md Sec2.5's aggregation and
     Sec6.1's table -- that re-derivation is verifier-layer logic this
-    reporting/review service deliberately does not duplicate; see this
-    task's final write-up for why that is flagged as a scope boundary, not
-    silently built as something it isn't.
+    reporting/review service deliberately does not duplicate.
     """
     if commit_sha is None and image_digest is None:
         raise HTTPException(
@@ -757,10 +723,9 @@ async def ingest_endpoint(
 
     `routing` (repository, pipeline_run_id, optional commit_sha) is
     validated above but NOT persisted: db/schema.sql's `scans` table has no
-    column for it. Flagged in this task's final write-up and to-do.md, not
-    silently dropped without mention -- a future schema change would be
-    needed for the dashboard to group scans by repository/pipeline run, as
-    docs/api-contract.md Sec5 describes.
+    column for it. A schema change would be needed for the dashboard to
+    group scans by repository/pipeline run, as docs/api-contract.md Sec5
+    describes.
     """
     errors = sorted(_DASHBOARD_POST_VALIDATOR.iter_errors(payload), key=lambda e: list(e.path))
     if errors:
@@ -785,9 +750,7 @@ async def ingest_endpoint(
         report.get("gate_verdict"),
     )
     # store_evidence_report defaults status="completed" (the evidence
-    # report itself carries no ScanState -- db/repository.py's own
-    # documented default, inherited here rather than second-guessed with a
-    # new heuristic this task did not build).
+    # report itself carries no ScanState).
     await repository.store_evidence_report(conn, report)
     return JSONResponse(status_code=202, content={"scan_id": report["scan_id"], "stored": True})
 
@@ -818,8 +781,7 @@ async def get_guardrail_config_endpoint() -> dict[str, Any]:
     prompt_injection_defense for an operator to see -- this endpoint does
     NOT let anyone edit any of those values through this API. Target
     selection, budgets, and LLM routing stay entirely CI-workflow/
-    policy-file driven, per this project's own already-documented decision
-    (docs/api-contract.md Sec3a) -- unchanged by this task.
+    policy-file driven (docs/api-contract.md Sec3a).
     """
     return config_loader.load_config()
 
@@ -953,26 +915,13 @@ async def analytics_timeseries_endpoint(
 # ----------------------------------------------------------------------------
 # GET /analytics/stream -- Server-Sent Events.
 #
-# REALTIME MECHANISM CHOSEN: polling-and-diff, NOT Postgres LISTEN/NOTIFY.
-# Stated plainly, per this task's own brief, with the concrete reason:
-# psycopg's LISTEN/NOTIFY needs ONE DEDICATED, LONG-LIVED connection held
-# open for exactly as long as a client wants to keep receiving
-# notifications -- fundamentally incompatible with borrowing a connection
-# from the shared pool (db.repository.open_pool) for the length of a
-# normal request/response, and pulling a real connection OUT of that pool
-# for every concurrently-connected SSE client would starve it the same
-# way a naive Depends(get_conn) on this very endpoint would (see
-# get_pool's own docstring). Standing up a SECOND, hand-managed,
-# reconnect-on-drop, fan-out-to-N-listeners NOTIFY connection outside the
-# pool is real, buildable infrastructure, but is also genuinely untestable
-# in this environment (Postgres is not running here, and the
-# scripted-fake-connection pattern every other test in this codebase uses
-# has no equivalent for psycopg's async `conn.notifies()` stream) --
-# building it blind, with zero ability to verify it against a real server
-# in this session, was judged a worse outcome than an honestly-labeled,
-# fully testable polling pump. A documented trigger-based NOTIFY wiring
-# (via schema.sql triggers, not a db/repository.py edit) is a reasonable
-# future upgrade if this gap is ever revisited -- recorded in to-do.md.
+# Uses polling-and-diff, NOT Postgres LISTEN/NOTIFY. LISTEN/NOTIFY needs one
+# dedicated, long-lived connection held open for as long as a client wants
+# notifications. Taking that from the shared pool (db.repository.open_pool)
+# for every connected SSE client would starve it, the same way a naive
+# Depends(get_conn) on this endpoint would (see get_pool's docstring). The
+# alternative, a separate reconnecting NOTIFY connection fanned out to N
+# listeners, is a possible future upgrade (with triggers in db/schema.sql).
 # ----------------------------------------------------------------------------
 
 _SSE_POLL_INTERVAL_SECONDS = float(os.environ.get("DASHBOARD_SSE_POLL_INTERVAL_SECONDS", "2.0"))
@@ -984,16 +933,9 @@ _SSE_OVERLAP_SECONDS = analytics.DEFAULT_POLL_OVERLAP_SECONDS
 #: can let `_sse_generator` run to natural completion after N events
 #: instead of forever -- see dashboard/tests/test_api.py's SSE section for
 #: why a genuinely infinite generator is not safely testable at all.
-#: CONFIRMED BY A DIRECT EXPERIMENT in this task's own session (a throwaway
-#: FastAPI app with a plain `while True: yield; await asyncio.sleep(0.05)`
-#: StreamingResponse): `TestClient(app).get(url, timeout=2)` does not
-#: return within that timeout -- Starlette's TestClient transport runs the
-#: ASGI app in-process and does not enforce httpx's own `timeout=` kwarg
-#: against a generator that never stops yielding. A second experiment
-#: (the same generator, called via a `concurrent.futures` thread +
-#: `Future.result(timeout=...)` instead) confirmed the call genuinely
-#: never returns on its own: that outer, OS-level timeout fired cleanly
-#: while the call was still blocked. Relying on a client-side timeout
+#: Starlette's TestClient runs the ASGI app in-process and does not enforce
+#: httpx's `timeout=` against a generator that never stops yielding, so the
+#: call would never return. Relying on a client-side timeout
 #: alone to keep a test bounded is therefore NOT safe; the generator
 #: itself must be the thing that terminates. Always None in every real
 #: deployment.

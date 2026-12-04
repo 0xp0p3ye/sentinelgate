@@ -17,8 +17,7 @@ lose it" pattern Jupyter and similar local dev tools use for an admin
 token. The generated key is held in memory only: it is NEVER written to
 the database or to disk, by this module or anything that calls it.
 
-Two real operational consequences worth stating plainly (not just a
-caveat buried in a comment -- see this task's final write-up):
+Two operational consequences:
   * uvicorn does not load a `.env` file on its own. If
     DASHBOARD_ENCRYPTION_KEY lives in this repo's `.env`, start uvicorn
     with `--env-file .env` (or export it in the shell first) -- otherwise

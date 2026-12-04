@@ -10,25 +10,18 @@ that is ``guardrails.llm_routing.route_content``'s job (guardrails/POLICY.md Sec
 chokepoint this module's callers (``agents/base.py``) are expected to consult first. This module
 only knows how to actually *talk* to whichever provider that decision names.
 
-Verification status (see this task's final response for the full writeup):
-  * ``OllamaChatClient`` is the one path this project can exercise against a real server in this
-    environment (Ollama runs natively on localhost:11434) -- see ``agents/tests/`` for both a
-    mocked-transport unit test and an attempted live round-trip.
-  * ``OpenAIChatClient``/``AnthropicChatClient`` are real, runnable implementations of each
-    provider's long-stable chat/tool-calling HTTP contract, but are NOT exercised against a live
-    API in this session -- no BYOK key is configured in this environment. Treat them as
-    reviewed-but-unverified-live, consistent with this project's own convention of flagging that
-    distinction explicitly rather than implying a confidence level this session cannot back up.
-  * CONFIRMED (a later task, 2026-10-31): ``OpenAIChatClient`` already honors a caller-supplied
-    ``base_url`` everywhere it talks to the network -- ``api.openai.com`` only ever appears as
-    ``DEFAULT_OPENAI_BASE_URL``, a default value, never hardcoded inside ``chat()`` itself (which
-    only ever uses ``self.base_url``). This is what makes it usable, unmodified, against any
-    OpenAI-*compatible* HTTP API (Groq, NVIDIA NIM, a self-hosted proxy, ...) -- no new provider
-    enum value needed; see ``agents/llm_pool.py`` for the shared-key-pool rotation/failover
-    wrapper built around exactly this, and that same task's final response for a real, live
-    chat-completion proof against both Groq and NVIDIA NIM (including the real HTTP 413, not
-    429, Groq uses for a single over-budget request -- see ``LlmCallError.provider_error_code``
-    below).
+Verification status:
+  * ``OllamaChatClient`` is covered by a mocked-transport unit test and a live round-trip test
+    against a local Ollama server (``agents/tests/``).
+  * ``OpenAIChatClient`` has been exercised live against Groq and NVIDIA NIM, but not against
+    api.openai.com itself.
+  * ``AnthropicChatClient`` has not been exercised against a live API.
+
+``OpenAIChatClient`` works against any OpenAI-*compatible* HTTP API (Groq, NVIDIA NIM, a
+self-hosted proxy, ...) through its ``base_url`` argument, with no new provider enum value needed.
+See ``agents/llm_pool.py`` for the shared-key-pool rotation/failover wrapper built on this, and
+``LlmCallError.provider_error_code`` below for the HTTP 413 (not 429) Groq returns for a single
+over-budget request.
 """
 from __future__ import annotations
 
@@ -72,18 +65,16 @@ class LlmCallError(RuntimeError):
         #: ``None`` for every other failure mode (connection error, timeout, non-JSON body, a
         #: malformed response shape).
         self.status_code = status_code
-        #: The provider's own machine-readable error code from its JSON body's
-        #: ``error.code`` field (OpenAI-compatible providers' documented shape), when the body
-        #: was parseable -- ``None`` otherwise. Set only by :class:`OpenAIChatClient` (the one
-        #: provider shape this project confirmed actually needs it -- see below). Exists
-        #: specifically because a provider's rate-limit condition is not always a 429: live-
-        #: verified (2026-10-31) that Groq returns HTTP 413 ("Request Entity Too Large"), not
-        #: 429, when a single request's prompt alone exceeds the account's per-minute token
-        #: budget for that model -- with a body shaped
-        #: ``{"error": {"code": "rate_limit_exceeded", "type": "tokens", ...}}``. Checking
-        #: ``status_code`` alone cannot distinguish that from an unrelated, non-retryable 413;
-        #: this field is what lets a caller (agents/llm_pool.py's RotatingPoolChatClient) make
-        #: that distinction structurally instead of parsing this exception's message string.
+        #: The provider's own machine-readable error code from its JSON body's ``error.code`` field
+        #: (OpenAI-compatible providers' documented shape), when the body was parseable -- ``None``
+        #: otherwise. Set only by :class:`OpenAIChatClient`. Exists because a provider's rate-limit
+        #: condition is not always a 429: Groq returns HTTP 413 ("Request Entity Too Large"), not
+        #: 429, when a single request's prompt alone exceeds the account's per-minute token budget
+        #: for that model -- with a body shaped
+        #: ``{"error": {"code": "rate_limit_exceeded", "type": "tokens", ...}}``. Checking ``status_code`` alone cannot distinguish that from an
+        #: unrelated, non-retryable 413; this field is what lets a caller (agents/llm_pool.py's
+        #: RotatingPoolChatClient) make that distinction structurally instead of parsing this
+        #: exception's message string.
         self.provider_error_code = provider_error_code
 
 
@@ -217,10 +208,8 @@ class OpenAIChatClient(LlmClient):
     has already authorized routing this content to ``"openai"`` (this class performs no routing
     decision of its own).
 
-    NOT exercised against a live OpenAI endpoint in this session -- no API key configured in this
-    environment. Implemented against OpenAI's long-stable chat-completions tool-calling contract
-    (``tools``/``tool_calls`` with JSON-string ``arguments``); if that contract has changed since
-    this module's author's knowledge cutoff, this has not been re-verified live.
+    Not exercised against api.openai.com itself. Implements OpenAI's chat-completions tool-calling
+    contract (``tools``/``tool_calls`` with JSON-string ``arguments``).
     """
 
     provider = "openai"
@@ -253,10 +242,10 @@ class OpenAIChatClient(LlmClient):
         except httpx.HTTPStatusError as exc:
             # Best-effort: extract the provider's own machine-readable error.code (OpenAI-
             # compatible providers' documented body shape -- {"error": {"code": ..., ...}}) so a
-            # caller can distinguish e.g. Groq's real, live-verified "413 + rate_limit_exceeded"
-            # (this project's own agents/llm_pool.py does exactly that) from an unrelated 413.
-            # Never raises itself -- a non-JSON or unexpectedly-shaped error body just leaves
-            # provider_error_code as None, same as any other failure mode.
+            # caller can distinguish e.g. Groq's "413 + rate_limit_exceeded" (agents/llm_pool.py
+            # does exactly that) from an unrelated 413. Never raises itself -- a non-JSON or
+            # unexpectedly-shaped error body just leaves provider_error_code as None, same as any
+            # other failure mode.
             provider_error_code = None
             try:
                 error_body = exc.response.json()
@@ -371,8 +360,7 @@ def _anthropic_translate_tools(tools: list[dict[str, Any]]) -> list[dict[str, An
 
 class AnthropicChatClient(LlmClient):
     """Calls Anthropic's Messages API (``/v1/messages``) with tool use. BYOK cloud -- same
-    routing precondition and the same "not exercised live in this session" caveat as
-    :class:`OpenAIChatClient`.
+    routing precondition as :class:`OpenAIChatClient`. Not exercised against a live API.
     """
 
     provider = "anthropic"

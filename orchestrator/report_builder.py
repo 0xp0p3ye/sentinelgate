@@ -1,6 +1,6 @@
 """orchestrator/report_builder.py -- assemble, and self-validate, one scan's evidence report.
 
-Ground truth this module implements, read in full before writing any of this, not assumed:
+Implements:
   - api/evidence_report.schema.json       (the frozen Finding/GateVerdict/InconclusiveReason
                                             shapes; this module's whole job is to never return a
                                             dict that fails this schema -- see
@@ -16,39 +16,19 @@ Ground truth this module implements, read in full before writing any of this, no
                                             ``llm_routing_used`` from the SAME policy this
                                             module never reimplements)
 
-This module performs NO I/O except the one, best-effort, documented-placeholder
+This module performs NO I/O except the one, best-effort
 ``persist_agent_trace`` write (see its own docstring) -- everything else here is a pure
-function of its arguments, which is what makes "prove it does not [produce an invalid report],
-don't just assert it by inspection" (this task's own instruction) actually checkable: every
-call to :func:`build_evidence_report` -- including every one made by this module's own test
-suite -- runs the real schema validator before returning, and raises
+function of its arguments. Every call to :func:`build_evidence_report` -- including every one made
+by this module's own test suite -- runs the real schema validator before returning, and raises
 :class:`ReportBuildError` (never returns a half-built or invalid dict) if that check fails.
 
-CLOSED GAP -- raw-content-routing acknowledgment timestamp (see :func:`resolve_llm_run_info`):
-``api/openapi.yaml``'s ``LlmConfig`` previously had ``raw_content_tradeoff_acknowledged`` as a
-bare boolean with NO companion timestamp field, even though ``guardrails.llm_routing.route_content``
-requires a real ``acknowledged_at`` (and refuses to synthesize one) whenever raw content actually
-routes to a cloud provider, and ``api/evidence_report.schema.json``'s own
-``LlmRun.llm_routing_used.acknowledged_at`` wants "the timestamp the flag was actually set." This
-module's own previous choice -- documented here, never silently applied -- was to accept whatever
-``acknowledged_at`` its caller passed in, which in practice meant ``api/main.py`` passing the
-scan's own ``POST /scans``-received timestamp as a best-effort stand-in: not claimed correct,
-only less wrong than crashing the scan or inventing a value with no provenance at all.
-
-That stand-in was harmless only as long as ``guardrails/default_config.json`` had
-``llm_routing.cloud_opt_in.enabled: false`` (``route_content`` always resolved to
-``provider_used="local"`` regardless of what a request asked, so ``acknowledged_at`` was never
-actually consulted) -- it is enabled by default now, making this a real, live path. The actual
-fix: ``api/openapi.yaml``'s ``LlmConfig`` now has a real
-``raw_content_tradeoff_acknowledged_at`` field, required (schema ``allOf``) whenever
-``raw_content_tradeoff_acknowledged=true``, and ``api/evidence_report.schema.json``'s
-``LlmRun.llm_routing_used.acknowledged_at`` is now itself required (schema ``allOf``) whenever
-``cloud_opt_in_scope="planning_and_raw_content"`` rather than merely documented as such.
-``api/main.py`` and ``cli.py`` are where this real value is actually produced/sourced (``cli.py``
-stamps it at request-build time when a caller's config sets the boolean flag without an explicit
-timestamp of its own, printing guardrails/POLICY.md Sec5.3's disclosure banner in the same place;
-``api/main.py`` just reads the now-guaranteed-present request field) -- THIS module remains a
-pure pass-through, as it always was: :func:`resolve_llm_run_info` takes whatever real
+Raw-content-routing acknowledgment timestamp (see :func:`resolve_llm_run_info`):
+``api/openapi.yaml`` requires ``LlmConfig.raw_content_tradeoff_acknowledged_at`` whenever
+``raw_content_tradeoff_acknowledged=true``, and ``api/evidence_report.schema.json`` requires
+``LlmRun.llm_routing_used.acknowledged_at`` whenever
+``cloud_opt_in_scope="planning_and_raw_content"``. ``cli.py`` stamps the value when a config sets
+the flag without one, and ``api/main.py`` reads it from the request -- THIS module remains a
+pure pass-through: :func:`resolve_llm_run_info` takes whatever real
 ``acknowledged_at`` its caller supplies and forwards it into ``route_content`` unchanged. No
 behavior in this module changed; only the provenance of the value every caller now passes it
 did.
@@ -83,10 +63,9 @@ _EVIDENCE_SCHEMA: dict[str, Any] = json.loads(_SCHEMA_PATH.read_text())
 Draft202012Validator.check_schema(_EVIDENCE_SCHEMA)
 _VALIDATOR = Draft202012Validator(_EVIDENCE_SCHEMA, format_checker=Draft202012Validator.FORMAT_CHECKER)
 
-#: docs/api-contract.md Sec2 / this task's own brief: the exact, fixed sandbox_isolation.mechanism
-#: string for level="container" -- this prototype's only real isolation mechanism (no gVisor/
-#: Firecracker anywhere in this system; see evidence_report.schema.json's own top-level
-#: "ISOLATION CAVEAT").
+#: docs/api-contract.md Sec2: the exact, fixed sandbox_isolation.mechanism string for
+#: level="container" -- this prototype's only real isolation mechanism (no gVisor/ Firecracker
+#: anywhere in this system; see evidence_report.schema.json's own top-level "ISOLATION CAVEAT").
 CONTAINER_MECHANISM = "docker (bridge network, default seccomp profile, no gVisor/Firecracker)"
 NONE_MECHANISM = "no isolation claim (external HTTP oracle target)"
 
@@ -154,22 +133,15 @@ def resolve_llm_run_info(
     (``agents.llm_client.DEFAULT_OLLAMA_MODEL``/``DEFAULT_OPENAI_MODEL``/``DEFAULT_ANTHROPIC_MODEL``
     -- read directly from that module, never re-typed by hand).
 
-    See this module's own docstring for the ``acknowledged_at`` provenance fix: this function
+    See this module's own docstring for ``acknowledged_at`` provenance: this function
     itself does not compute or source that value -- it takes whatever its caller (ultimately
     ``api/main.py``, reading the request's own ``LlmConfig.raw_content_tradeoff_acknowledged_at``)
     supplies and forwards it unchanged into ``route_content``.
 
     ``guardrails.llm_routing.route_content`` RAISES ``RoutingPolicyViolation`` (a ``ValueError``
     subclass), rather than silently downgrading, when a request asks for a non-local provider
-    the deployed policy does not allow at all (confirmed directly against that real function,
-    not assumed -- this task's own brief's summary of sibling-module behavior was not trusted
-    here either). ``agents.base.ExploitAgent.run()`` already catches exactly this and degrades
-    to a local-only, ``stopped_reason="llm_error"`` run for that one agent (see its own
-    ``try: decision = route_content(...) except (RoutingPolicyViolation, ValueError)`` block) --
-    this function mirrors that SAME fallback for reporting purposes, so the report's ``LlmRun``
-    reflects what every agent actually, independently did (fall back to local) rather than
-    crashing report assembly over a routing decision each agent already resolved gracefully on
-    its own.
+    the deployed policy does not allow at all. This function reports the run as local in that
+    case rather than crashing report assembly.
     """
     try:
         decision = route_content(dict(llm_config or {}), "raw_hostile_content", policy_cloud_opt_in, acknowledged_at)
@@ -196,18 +168,15 @@ def persist_agent_trace(scan_id: str, payload: Any, *, trace_dir: Optional[str] 
     """Best-effort persistence of the full per-scan run trace, and the ``agent_trace_ref``
     pointer into it this module's own evidence report records.
 
-    This is the "documented placeholder scheme" this task's own brief explicitly allows ("this
-    does not need a real store wired up") -- but it is not a NO-OP: it actually writes a real
-    JSON file under ``trace_dir`` (default: ``$SENTINELGATE_TRACE_DIR`` env var, else
+    Writes a JSON file under ``trace_dir`` (default: ``$SENTINELGATE_TRACE_DIR`` env var, else
     ``./agent_traces``), relative to the current working directory, so the reference this report
-    carries points at something real whenever the filesystem is writable. On any failure to
-    write (permission error, read-only filesystem, disk full), this logs a warning and still
-    returns the SAME reference string -- a telemetry/audit convenience must never fail the scan
-    itself (the same posture this project already applies to the dashboard POST and to RAG
-    unavailability elsewhere). This is a local filesystem path, not a queryable store: a future
-    phase that wants the trace centrally queryable (e.g. the same Postgres db/repository.py
-    already uses) would replace this function's body, not its callers' contract (a
-    ``uri-reference`` string).
+    carries points at something real whenever the filesystem is writable. On any failure to write
+    (permission error, read-only filesystem, disk full), this logs a warning and still returns the
+    SAME reference string -- a telemetry/audit convenience must never fail the scan itself (the
+    same posture this project already applies to the dashboard POST and to RAG unavailability
+    elsewhere). This is a local filesystem path, not a queryable store: a future phase that wants
+    the trace centrally queryable (e.g. the same Postgres db/repository.py already uses) would
+    replace this function's body, not its callers' contract (a ``uri-reference`` string).
     """
     directory_name = trace_dir or os.environ.get(DEFAULT_TRACE_DIR_ENV) or DEFAULT_TRACE_DIR
     ref = f"{pathlib.PurePosixPath(directory_name).as_posix()}/{scan_id}.json"

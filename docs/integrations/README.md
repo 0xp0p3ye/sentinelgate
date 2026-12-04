@@ -386,4 +386,4 @@ This page is grounded in these repo files; read them if you need the normative d
 - [`.github/sentinelgate.ci.yml`](../../.github/sentinelgate.ci.yml) -- a cloud-BYOK target config.
 - [`evaluation/results/juiceshop-validation-workflow.yml`](../../evaluation/results/juiceshop-validation-workflow.yml) -- the canonical end-to-end example.
 - [`docker-compose.yml`](../../docker-compose.yml) and [`sandbox/juice-shop/docker-compose.fragment.yml`](../../sandbox/juice-shop/docker-compose.fragment.yml) -- the mitmproxy bridge, the internal networks, and the target.
-- [`README.md`](../../README.md) -- "Running the full stack" (the host-native bring-up and the flow-log directory).
+- [`README.md`](../../README.md) -- installing and running SentinelGate locally.

@@ -92,8 +92,7 @@ tells a consumer which lines to treat as that class's coverage evidence: every J
 file whose `vuln_class` field equals the query value. A Verifier resolving this should: open
 `<scan_id>.jsonl` under `$SENTINELGATE_FLOWS_ROOT` -- the host directory `docker-compose.yml`
 bind-mounts at this container's `/flows` (see that file's own comment on the `mitmproxy` service's
-`volumes:` entry, and README.md's "Running the full stack" section for the exact value a
-host-native orchestrator process must export this as) -- filter lines by
+`volumes:` entry, and `start.sh`, which exports it) -- filter lines by
 `vuln_class`, and derive coverage from the distinct `payload_id` values present (and, for a
 rejected/blocked flow, from `policy_decision.allowed=false` -- a payload the policy layer itself
 blocked was never actually delivered to the target, which matters to whether it counts as "sent"
@@ -217,10 +216,10 @@ absent) the `security` cookie on every request to the `dvwa` target to the value
 - `blocked_dvwa_state_change`: `true` for a request this addon blocked outright because it targeted
   `security.php` or `setup.php` on the `dvwa` target (path-segment matched after percent-decoding
   and `posixpath.normpath`, so `/dvwa/security.php`, `/security.php/x`, and a percent-encoded path
-  all match). **Chosen behavior: block AND log**, not merely log-and-allow -- the brief explicitly
-  left this as an implementer's choice; blocking was chosen because the cookie pin above is only
-  load-bearing for the evaluation's low-vs-impossible pairs if the level genuinely cannot be
-  changed out from under it mid-scan by any path, including the real UI form. `security.php` gets
+  all match). **Chosen behavior: block AND log**, not merely log-and-allow -- blocking is
+  needed because the cookie pin above is only load-bearing for the evaluation's low-vs-impossible
+  pairs if the level genuinely cannot be changed out from under it mid-scan by any path, including
+  the real UI form. `security.php` gets
   **no bypass at all**, ever -- nothing in this project's design has a legitimate automated reason
   to reach it. `setup.php` gets a narrow, explicit, operator-only bypass: send
   `X-SentinelGate-Bootstrap-Token` matching the proxy's own `SENTINELGATE_BOOTSTRAP_TOKEN` env var
@@ -275,9 +274,8 @@ lets a request through in isolation, but not yet that a real DVWA setup flow suc
 does); and mitmweb's in-memory flow-store memory usage against this container's `256m` `mem_limit`
 under a realistically long scan's flow volume.
 
-**Confirmed live against the real stack** (docker-expert, 2026-10-31, `docker compose up -d
-qdrant mitmproxy juice-shop dvwa` against this project's actual `docker-compose.yml` -- the three
-items the paragraph above used to list as still needing the real stack, now resolved):
+**Confirmed live against the real stack** (`docker compose up -d
+qdrant mitmproxy juice-shop dvwa` against this project's `docker-compose.yml`):
 - The real three-network Compose topology (`sentinelgate-core` + `sentinelgate-sandbox-juice` +
   `sentinelgate-sandbox-dvwa`, exactly as this project's own `docker-compose.yml` wires the
   `mitmproxy` service). The startup log's forbidden-networks list contained exactly

@@ -1,7 +1,7 @@
 """api/main.py -- the SentinelGate orchestrator API (FastAPI), implementing api/openapi.yaml for
 real: POST /scans, GET /scans/{scan_id}, GET /scans/{scan_id}/evidence.
 
-Ground truth this module implements, read in full before writing any of this, not assumed:
+Implements:
   - api/openapi.yaml                (the three endpoints, ScanCreateRequest/ScanStatus/Error --
                                       this module validates against the REAL file, via the SAME
                                       jsonschema Registry/Resource pattern
@@ -30,98 +30,49 @@ guarded by one ``asyncio.Lock`` -- no Postgres/Redis dependency here (that would
 accidentally-durable service, which it explicitly is not; the durable system of record, when one
 is configured at all, is the separate dashboard via ``dashboard_report_url``).
 
-KEY DESIGN DECISIONS MADE IN THIS FILE, STATED EXPLICITLY (flagged in this task's final response
-too, not just here):
+KEY DESIGN DECISIONS:
 
-  1. **Resolving `target.ref`/`target.name` to a `target_id` has no documented contract
-     anywhere this module could read.** ``api/openapi.yaml``'s own words: "[ref] may be a
-     filesystem path ... or a pre-registered target id. Resolved by the backend" -- but no file
-     in this repo specifies HOW. ``guardrails/allowlist.py``'s own module docstring flags the
-     adjacent, still-open question of reconciling this plain-JSON allowlist with a future
-     DB-backed ``target_allowlist`` table another agent was building. This module's own,
-     explicit, documented heuristic (see ``_resolve_target_id``): an exact match against a known
-     ``target_id``, else a whole-word, case-insensitive match of a known ``target_id`` inside
-     ``ref``/``name`` (covers both this repo's real example configs --
-     ``./sandbox/juice-shop/docker-compose.fragment.yml`` and an equivalent dvwa path). Ambiguous
-     or no match -> `404 target_not_found`. Flagged as an assumption, not silently decided.
-  2. **At least one of `commit_sha`/`image_digest` is required by THIS endpoint, not just by the
-     eventual report.** ``api/openapi.yaml``'s own note says supplying neither "on a run where
-     the CI environment also can't supply one is an internal_error" -- but
-     ``api/evidence_report.schema.json`` requires at least one UNCONDITIONALLY, with no
-     internal_error carve-out (a report literally cannot be schema-valid without one). Rather
-     than ever attempt to build a doomed, structurally-unvalidatable report, this endpoint
-     rejects such a request with `422` before a scan is ever created -- the CLI is expected to
-     resolve one from the CI environment (``GITHUB_SHA``) or a local ``git rev-parse`` BEFORE
-     calling this endpoint (see ``cli.py``). Flagged as a resolved ambiguity, same as every prior
-     agent on this project has done for a genuine contract gap.
-  3. **A `RoutingPolicyViolation` from `guardrails.llm_routing.route_content` IS a `422` here --
-     checked explicitly, before a scan is ever created.** An earlier draft of this module treated
-     this as a graceful "stay local" fallback, reasoning (wrongly) that
-     ``agents.base.ExploitAgent.run()`` already falls back to local when this is raised. Verified
-     directly against that real function, not assumed: it does NOT fall back to local -- its own
-     ``except (RoutingPolicyViolation, ValueError)`` branch ends the run immediately with
-     ``stopped_reason="llm_error"``/``inconclusive_reason="internal_error"`` and an EMPTY
-     transcript (confirmed live: phase 1's baseline coverage still sends, phase 2 -- the entire
-     adaptive LLM investigation -- never runs at all). Accepting such a request with `201` would
-     silently run a phase-1-only scan whenever BYOK cloud is requested but not enabled, with no
-     signal to the caller that the adaptive phase was skipped entirely. This endpoint now calls
-     ``route_content`` itself, with this scan's actual ``llm``/the deployed
-     ``llm_routing.cloud_opt_in`` policy, and maps `RoutingPolicyViolation`/`ValueError` to `422`
-     -- the same precedence-violation treatment as the budget/confidence checks above.
-     ``orchestrator.report_builder.resolve_llm_run_info`` keeps its OWN, separate catch-and-
-     report-local fallback (needed for ``orchestrator.graph.build_internal_error_report``'s
-     last-resort path, which has no request-validation context to reject anything) -- that
-     fallback should now be unreachable via the normal `POST /scans` path, precisely because this
-     endpoint rejects the same condition earlier.
-  4. **The dashboard POST happens BEFORE this scan's status flips to terminal**, not after --
-     so a CLI that shuts its own server down the instant it observes a terminal `GET /scans/{id}`
-     can never race ahead of an in-flight dashboard delivery attempt (docs/api-contract.md Sec4's
-     delivery-failure rule is unaffected either way: the gate decision was already final the
-     moment the scan's own run finished, before this POST is even attempted).
-  5. **`route_content`'s `acknowledged_at` argument is read straight off this request's own
-     `llm.raw_content_tradeoff_acknowledged_at` -- it is NEVER synthesized by this module any
-     more.** An earlier draft of this module (when `api/openapi.yaml`'s `LlmConfig` had no
-     companion timestamp field for `raw_content_tradeoff_acknowledged` at all) used this scan's
-     own `POST /scans`-received timestamp (`record.created_at`) as a documented, flagged,
-     best-effort stand-in -- harmless at the time because `guardrails/default_config.json` had
-     `llm_routing.cloud_opt_in.enabled=false`, making the whole raw-content-to-cloud path dead
-     code. Now that cloud opt-in for `planning_and_raw_content` is enabled by default (a
-     GitHub-hosted validation runner has no local Ollama to fall back to), that stand-in would
-     have become live and wrong: it recorded when this backend happened to receive the HTTP
-     request, not when the caller actually set the acknowledgment flag. `api/openapi.yaml`'s own
-     `allOf` now requires `raw_content_tradeoff_acknowledged_at` whenever
-     `raw_content_tradeoff_acknowledged=true` (enforced by `_SCAN_CREATE_VALIDATOR.iter_errors`
-     above, before either `route_content` call site below ever runs), so there is a real value to
-     read and nothing left for this module to invent. Both call sites below -- the `POST /scans`
-     pre-check and `_run_scan_background`'s own `ScanRequestParams.acknowledged_at` -- now read
-     the same real field directly.
-  6. **`app.state.dom_checker` now defaults to a REAL headless-browser check, not a no-op.**
-     `orchestrator.graph.run_scan`'s own `dom_checker` parameter has always existed as an
-     injectable seam (`orchestrator/tests/test_graph.py` exercises it), but until now this
-     module never passed anything for it at all, so a real `POST /scans` run's own
-     `dom_results_by_class` was always `{}` -- meaning `verifier.verify.counts_as_confirmation`
-     could never confirm any of `agents/payloads/xss.py`'s six templates (every one of them
-     declares `dom_script_executed`), no matter how real the underlying XSS was. This module now
-     passes `orchestrator.dom_verification.dom_checker_for_scan` by default (see that module's
-     own docstring for the real Playwright wiring and its documented, flagged limitations) --
-     safe to leave on unconditionally in every environment, including one with no browser/
-     mitmproxy at all: `verifier.playwright_check.check_dom_script_executed`'s own never-raise,
-     degrade-to-`"unavailable"` contract means a missing browser/unreachable proxy/target
-     degrades this to exactly the same no-real-evidence shape as before, never a crash and never
-     a false claim.
+  1. **Resolving `target.ref`/`target.name` to a `target_id`** (see ``_resolve_target_id``).
+     ``api/openapi.yaml`` leaves the resolution to the backend. This module uses an exact match
+     against a known ``target_id``, else a whole-word, case-insensitive match of a known
+     ``target_id`` inside ``ref``/``name`` (which covers paths such as
+     ``./sandbox/juice-shop/docker-compose.fragment.yml``). Ambiguous or no match ->
+     `404 target_not_found`.
+  2. **At least one of `commit_sha`/`image_digest` is required by this endpoint.**
+     ``api/evidence_report.schema.json`` requires one unconditionally, so a scan without either
+     could never produce a schema-valid report; it is rejected with `422` before it is created.
+     The CLI resolves one from ``GITHUB_SHA`` or ``git rev-parse`` first (see ``cli.py``).
+  3. **A `RoutingPolicyViolation` from `guardrails.llm_routing.route_content` is a `422`**, checked
+     before a scan is created. ``agents.base.ExploitAgent.run()`` does not fall back to local when
+     it is raised: it ends the run with ``stopped_reason="llm_error"``, so accepting the request
+     would silently skip the whole adaptive phase.
+     ``orchestrator.report_builder.resolve_llm_run_info`` keeps its own report-local fallback for
+     ``orchestrator.graph.build_internal_error_report``.
+  4. **The dashboard POST happens BEFORE this scan's status flips to terminal**, so a CLI that
+     shuts its server down as soon as it observes a terminal `GET /scans/{id}` cannot race an
+     in-flight delivery. The gate decision is already final before the POST is attempted
+     (docs/api-contract.md Sec4).
+  5. **`route_content`'s `acknowledged_at` is read from the request's own
+     `llm.raw_content_tradeoff_acknowledged_at` and never synthesized here.** `api/openapi.yaml`
+     requires that field whenever `raw_content_tradeoff_acknowledged=true`, and request validation
+     enforces it before either `route_content` call site runs.
+  6. **`app.state.dom_checker` defaults to a real headless-browser check**
+     (`orchestrator.dom_verification.dom_checker_for_scan`). Every template in
+     `agents/payloads/xss.py` declares `dom_script_executed`, so without it
+     `verifier.verify.counts_as_confirmation` could never confirm an XSS finding. A missing
+     browser, proxy or target degrades to `"unavailable"`: no evidence, never a crash or a false
+     claim.
 
 Run (standalone): uvicorn api.main:app --host 0.0.0.0 --port 8000
 Run tests: python3 -m pytest api/tests/test_main.py -v
 
-PORT CONVENTION (resolved -- an earlier draft of this module collided with mitmproxy on 8080,
-flagged in this project's to-do.md pending an owner decision; now fixed at the three
-documentation sources, no code changed since none hardcoded a port): this API's own standalone
-default is **8000**, matching ``api/openapi.yaml``'s ``servers:`` entry. The mitmproxy egress
-bridge keeps **8080** (``agents/base.py``'s ``DEFAULT_PROXY_URL``, ``docker-compose.yml``'s own
-published port). The dashboard keeps **8090** (``dashboard/api.py``, and ``sentinelgate.yml``'s
-example ``dashboard_report_url``). All three can now run on the same host simultaneously.
-``cli.py`` is unaffected either way -- it always picks its own OS-assigned free port for ITS
-short-lived server instance, regardless of this module's standalone default.
+PORT CONVENTION: this API's own standalone default is **8000**, matching ``api/openapi.yaml``'s
+``servers:`` entry. The mitmproxy egress bridge keeps **8080** (``agents/base.py``'s
+``DEFAULT_PROXY_URL``, ``docker-compose.yml``'s own published port). The dashboard keeps **8090**
+(``dashboard/api.py``, and ``sentinelgate.yml``'s example ``dashboard_report_url``). All three can
+now run on the same host simultaneously. ``cli.py`` is unaffected either way -- it always picks its
+own OS-assigned free port for ITS short-lived server instance, regardless of this module's
+standalone default.
 """
 from __future__ import annotations
 
@@ -197,8 +148,8 @@ ALLOWLIST_ENTRIES: list[AllowlistEntry] = parse_allowlist_entries(GUARDRAIL_CONF
 ALLOWLIST_BY_ID: dict[str, AllowlistEntry] = {e.target_id: e for e in ALLOWLIST_ENTRIES}
 
 #: Real image tags this project's own sandbox Compose fragments declare (sandbox/juice-shop/
-#: docker-compose.fragment.yml, sandbox/dvwa/docker-compose.fragment.yml) -- read directly from
-#: those files, not guessed, for the evidence report's sandbox_isolation.targets field.
+#: docker-compose.fragment.yml, sandbox/dvwa/docker-compose.fragment.yml), for the evidence
+#: report's sandbox_isolation.targets field.
 TARGET_IMAGE_REFS: dict[str, str] = {
     "juice-shop": "bkimminich/juice-shop:v20.3.0",
     "dvwa": "ghcr.io/digininja/dvwa:latest",
@@ -206,10 +157,9 @@ TARGET_IMAGE_REFS: dict[str, str] = {
 
 DEFAULT_VULN_CLASSES: tuple[str, ...] = ("sqli", "xss", "rce", "upload_traversal")
 
-#: telemetry/mitmproxy's flow-log volume has no documented host bind-mount path, and Docker is
-#: not running in this task's environment at all -- configurable so a real deployment that DOES
-#: mount it can point here; orchestrator.graph degrades this to a correctly-conservative
-#: telemetry_failure (never a silent false PASS) when unset -- see that module's own docstring.
+#: Host path of the mitmproxy flow-log directory (docker-compose.yml bind-mounts it at /flows).
+#: When unset, orchestrator.graph degrades to a conservative telemetry_failure, never a silent
+#: false PASS -- see that module's own docstring.
 FLOWS_ROOT_ENV = "SENTINELGATE_FLOWS_ROOT"
 
 
@@ -324,11 +274,10 @@ app.state.agent_builder = None
 app.state.run_scan_fn = graph.run_scan
 app.state.flows_root = os.environ.get(FLOWS_ROOT_ENV)
 #: Overridable in tests for the same reason -- a fast fake replacing a real headless-browser DOM
-#: check. Real by default (see this module's own docstring, decision 6): wiring this in for a
-#: real scan is this task's whole point, and it is safe to leave on unconditionally -- it
-#: degrades to no real evidence, never a crash, whenever Playwright/its browser binaries/the
-#: target/mitmproxy are not actually reachable (verifier.playwright_check's own documented
-#: contract).
+#: check. Real by default (see this module's own docstring, decision 6): it is safe to leave on
+#: unconditionally -- it degrades to no real evidence, never a crash, whenever Playwright/its
+#: browser binaries/the target/mitmproxy are not actually reachable (verifier.playwright_check's
+#: own documented contract).
 app.state.dom_checker = dom_verification.dom_checker_for_scan
 
 
@@ -567,8 +516,7 @@ async def _run_scan_background(scan_id: str) -> None:
     # scan to a terminal state, no matter which line below raises -- ScanRequestParams
     # construction, run_scan itself, build_internal_error_report, or even the dashboard POST
     # wrapper. Without this, a scan could get stuck in "running" forever (the CLI would then
-    # poll until ITS OWN deadline, not this backend's) -- see this task's final response for the
-    # real gap this closes.
+    # poll until ITS OWN deadline, not this backend's).
     status = "failed"
     error: Optional[dict[str, Any]] = {"code": "internal_error", "message": "scan did not complete"}
     report: Optional[dict[str, Any]] = None

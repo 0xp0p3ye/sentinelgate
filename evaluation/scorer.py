@@ -2,238 +2,104 @@
 
 WHAT THIS IS
 ------------
-This is the real evaluation harness for this project's owner-set success
-criterion: "detect at least 90% of OWASP Juice Shop's own SQLi/XSS/upload-
-traversal-tagged challenges, checked via Juice Shop's own challenge-
-tracking API (``GET /api/Challenges``) -- not the deck's placeholder POC
-numbers." RCE (``rceChallenge``/``rceOccupyChallenge``) is tracked
-separately per that same agreement, since Juice Shop has no true OS-
-command-injection surface.
+This is the evaluation harness for this project's success criterion:
+"detect at least 90% of OWASP Juice Shop's own SQLi/XSS/upload-traversal-
+tagged challenges, checked via Juice Shop's own challenge-tracking API
+(``GET /api/Challenges``)". RCE (``rceChallenge``/``rceOccupyChallenge``)
+is tracked separately, since Juice Shop has no true OS-command-injection
+surface.
 
 This module holds two things, kept deliberately separate:
 
 1. Pure data + pure functions (``IN_SCOPE_CHALLENGES``,
    ``static_coverage_summary``, ``diff_solved``, ``score_run``) -- no
-   network calls, fully unit-testable, in the same spirit as
-   ``agents/payloads/_shared.py``'s own "this module holds inert data"
-   design. These are what a later ``evaluation/run_benchmark.py`` is
-   expected to import.
-2. One clearly-isolated, optional network helper (``fetch_challenges``)
-   that actually performs the ``GET /api/Challenges`` HTTP call, using
-   only the standard library (``urllib.request`` -- no new dependency).
-   Nothing else in this module calls it, and this module's own test suite
-   never exercises it.
+   network calls, fully unit-testable.
+2. One optional network helper (``fetch_challenges``) that performs the
+   ``GET /api/Challenges`` call using only the standard library. Nothing
+   else in this module calls it, and the test suite never exercises it.
 
-A later ``evaluation/run_benchmark.py`` is expected to: call
-``fetch_challenges()`` once before a scan, run the orchestrator/agents
-(built by other agents in this round -- out of this module's scope),
-call ``fetch_challenges()`` again after, and pass both snapshots to
-``score_run()`` to find out which *in-scope* challenges actually flipped
-``solved`` during that specific run. That diff-based design is
-deliberate, not incidental: Juice Shop's own container is shared across
-concurrent agents/sessions in this project's current round (confirmed
-directly in this session -- see FINDING 4 below), so "count how many
-challenges show solved=true right now" is not a meaningful per-run
-number on its own; only a before/after diff against a snapshot taken at
-the start of *this* run is.
+To score a run: call ``fetch_challenges()`` before the scan and again
+after it, then pass both snapshots to ``score_run()`` to find out which
+in-scope challenges flipped ``solved`` during that run (see FINDING 4 for
+why this is a diff and not a count).
 
 HOW THE 15-CHALLENGE DENOMINATOR BREAKS DOWN
 ---------------------------------------------
-Per the owner-set, already-agreed scope: 5 SQLi + 9 XSS + 1 upload = 15
-in-scope challenges (``IN_SCOPE_CHALLENGES`` below, exactly 15 entries,
-checked by this module's own test suite). Two further challenge sets are
-tracked in this module but are NOT part of that 15-count denominator:
+5 SQLi + 9 XSS + 1 upload = 15 in-scope challenges
+(``IN_SCOPE_CHALLENGES``). Two further sets are tracked but are NOT part
+of that denominator:
 
-- ``RCE_TRACKED_SEPARATELY`` (2: ``rceChallenge``, ``rceOccupyChallenge``)
-  -- out of scope by the owner's own prior agreement, tracked here only
-  for completeness.
+- ``RCE_TRACKED_SEPARATELY`` (2: ``rceChallenge``, ``rceOccupyChallenge``).
 - ``DENOMINATOR_DISCREPANCIES_FOUND`` (2: ``christmasSpecialChallenge``,
-  ``ephemeralAccountantChallenge``) -- see FINDING 5 below. These are
-  real challenges in Juice Shop's own "Injection" category that this
-  task's own brief did not mention at all (its own tally of that
-  category's 14 challenges -- 5 real SQLi + 3 NoSQL + 1 SSTI + 3 AI/LLM
-  -- only adds up to 12). They are flagged here, structurally, rather
-  than silently folded into the 15, because changing the owner-set
-  denominator is an owner decision, not this agent's to make
-  unilaterally.
+  ``ephemeralAccountantChallenge``) -- see FINDING 5.
 
-EVERY FINDING BELOW WAS VERIFIED EMPIRICALLY IN THIS SESSION
---------------------------------------------------------------
-Against the real, running ``bkimminich/juice-shop:v20.3.0`` container
-(``sentinelgate-juice-shop``, confirmed healthy on the
-``sentinelgate-sandbox-juice`` network) via the sandbox's documented
-ephemeral-probe-container pattern (``sandbox/README.md`` Sec6: ``docker
-run --rm --network sentinelgate-sandbox-juice curlimages/curl:latest
-curl ...``), AND against the real ``juice-shop/juice-shop`` source at
-git tag ``v20.3.0`` (downloaded directly from GitHub -- not recalled from
-training knowledge and not taken from this task's own prompt, which
-flagged several of its own summaries as unconfirmed). Route/field names,
-exact literal-payload strings, and the "disabled in Docker" mechanism
-below are all read from that real source, then independently confirmed
-by sending real requests and polling ``GET /api/Challenges`` before and
-after.
+The findings below were verified against the ``bkimminich/juice-shop:v20.3.0``
+container and the ``juice-shop/juice-shop`` source at tag ``v20.3.0``.
 
-FINDING 1 -- THE SINGLE MOST IMPORTANT RESULT OF THIS SESSION: most of
-this app's XSS challenges are structurally disabled by this project's
-own current Juice Shop deployment, independent of payload quality.
+FINDING 1 -- most XSS challenges are disabled in Docker by default,
+independent of payload quality.
 --------------------------------------------------------------------------
-Juice Shop ships a safety mechanism (``lib/utils.ts:
-getChallengeEnablementStatus``) that disables any challenge tagged
-``disabledEnv: [Docker, ...]`` in ``data/static/challenges.yml`` whenever
-(a) it detects it is running inside Docker (via the ``is-docker`` npm
-package) AND (b) ``challenges.safetyMode`` is not explicitly
-``'disabled'``. ``config/default.yml`` ships ``safetyMode: auto``, which
-resolves to disabled-in-Docker. ``sandbox/juice-shop/docker-compose.fragment.yml``
-(this project's own compose fragment for this container) sets
-``environment: {}`` -- no ``NODE_ENV`` override at all -- so
-``challenges.safetyMode`` stays at its default, and every
-``disabledEnv: [Docker, ...]``-tagged challenge's *vulnerable* code path
-is switched off in favor of a sanitizing one, in this exact deployment,
-right now. This directly contradicts that compose fragment's own
-comment ("No application env vars set deliberately -- this image needs
-none for the attack classes in scope") -- flagged here, not edited there,
-since ``sandbox/`` is outside this task's assigned file scope
-(``agents/payloads/`` + ``evaluation/`` only).
+Juice Shop (``lib/utils.ts: getChallengeEnablementStatus``) disables any
+challenge tagged ``disabledEnv: [Docker, ...]`` in
+``data/static/challenges.yml`` when it runs inside Docker and
+``challenges.safetyMode`` is not ``'disabled'``. The default (``auto``)
+resolves to disabled-in-Docker, which swaps the vulnerable code path for a
+sanitizing one. 7 of the 9 in-scope XSS challenges carry that tag (all
+except ``localXssChallenge`` and ``xssBonusChallenge``), so under the
+default config at most 8 of the 15 in-scope challenges (53%) are reachable.
 
-Confirmed two ways:
+``sandbox/juice-shop/docker-compose.fragment.yml`` sets
+``NODE_ENV: unsafe``, which turns this safety mode off. The
+``structurally_gated_in_sandbox`` flags and ``gated_reason`` strings below
+describe the default config and have not been re-evaluated for
+``NODE_ENV: unsafe``.
 
-1. Statically, by reading ``data/static/challenges.yml`` in the real
-   v20.3.0 source: of this project's 9 in-scope XSS challenges, 7 carry
-   ``disabledEnv: [Docker, Heroku]`` -- every one except
-   ``localXssChallenge`` and ``xssBonusChallenge``. (``rceChallenge``,
-   ``rceOccupyChallenge``, ``sstiChallenge``, and both ``noSql*`` Docker-
-   flagged challenges are *also* tagged this way -- consistent with why
-   Juice Shop ships this mechanism at all: several of these challenges
-   are genuinely capable of DoS-ing or crashing a container.)
-2. Empirically, live, twice, in this session:
-   - An unauthenticated ``PUT /api/Products/1`` with a JSON body setting
-     ``description`` to the literal iframe/javascript-alert payload (the
-     real, confirmed mechanism for ``restfulXssChallenge`` --
-     ``models/product.ts``'s ``description`` setter) returned the
-     description stored as an empty string (sanitized), not the literal
-     payload.
-   - An authenticated ``GET /rest/saveLoginIp`` with the literal iframe/
-     javascript-alert payload sent via the ``True-Client-IP`` header (the
-     real, confirmed mechanism for ``httpHeaderXssChallenge`` --
-     ``routes/saveLoginIp.ts``) returned ``lastLoginIp`` stored as an
-     empty string likewise. ``GET /api/Challenges`` confirmed both
-     challenges stayed ``solved: false`` afterward.
-
-Practical effect on the 90% target: of the 15 in-scope challenges, at
-most 8 (5 SQLi + ``localXssChallenge`` + ``xssBonusChallenge`` + the 1
-upload challenge) are reachable *at all* under this project's current
-sandbox deployment, regardless of how good any payload is -- a ceiling
-of 53%, not 90%, until/unless a future phase sets
-``NODE_ENV=unsafe`` (or otherwise sets ``challenges.safetyMode:
-disabled``) on the ``juice-shop`` service. That one-line fix is outside
-this task's assigned scope (``sandbox/`` is not ``agents/payloads/`` or
-``evaluation/``) and is NOT made by this module -- flagged here for
-whoever owns that file next.
-
-FINDING 2 -- a confirmed, live-reproduced bug in this project's existing
-agents/payloads/sqli.py (flagged there too, not silently fixed): the
-Products-table UNION column count was wrong.
+FINDING 2 -- the Products-table UNION needs 10 columns.
 --------------------------------------------------------------------------
-The pre-existing ``juiceshop_search_union_canary_sqlite_master`` and
-``juiceshop_search_error_based_union_column_mismatch`` templates assume
-9 columns ("repeated across multiple public Juice Shop v14-v17
-write-ups", per that module's own docstring, itself flagged there as not
-re-confirmed against v20.3.0). This session confirmed the real count is
-10 (id, name, description, price, deluxePrice, image, alternateImages,
-createdAt, updatedAt, deletedAt) two independent ways: reading
-``models/product.ts`` in the real v20.3.0 source, and counting the JSON
-keys in a plain ``GET /api/Products/1`` response on the live container.
-A 9-column UNION against the live endpoint does not degrade gracefully
--- it throws ``SQLITE_ERROR: SELECTs to the left and right of UNION do
-not have the same number of result columns`` and returns HTTP 500,
-every time, reproduced repeatedly in this session. The two new
-10-column UNION templates added to ``agents/payloads/sqli.py`` in this
-same change (``juiceshop_search_union_users_credentials_tencol``,
-``juiceshop_search_union_schema_dump_tencol``) were both confirmed live
-to return HTTP 200 with the injected data actually reflected.
+The columns are id, name, description, price, deluxePrice, image,
+alternateImages, createdAt, updatedAt, deletedAt. The 9-column templates
+in ``agents/payloads/sqli.py``
+(``juiceshop_search_union_canary_sqlite_master``,
+``juiceshop_search_error_based_union_column_mismatch``) get HTTP 500 from
+v20.3.0 (``SQLITE_ERROR: SELECTs to the left and right of UNION do not
+have the same number of result columns``). The 10-column templates
+(``juiceshop_search_union_users_credentials_tencol``,
+``juiceshop_search_union_schema_dump_tencol``) return HTTP 200 with the
+injected data reflected.
 
-FINDING 3 -- 6 of this session's "live_confirmed" mappings below were
-PERSONALLY, DIRECTLY verified in this session, not just mapped.
+FINDING 3 -- 6 of the 15 in-scope mappings are confirmed live.
 --------------------------------------------------------------------------
-For 6 of the 15 in-scope challenges (``loginAdminChallenge``,
-``loginBenderChallenge``, ``loginJimChallenge``,
-``unionSqlInjectionChallenge``, ``dbSchemaChallenge``,
-``uploadTypeChallenge``), this session sent the exact request a mapped
-template renders (by hand, via the documented probe-container pattern,
-and in two cases by literally calling ``render_payload()`` on the real
-``PayloadTemplate`` object and replaying its exact output) against the
-real live container, and polled ``GET /api/Challenges`` immediately
-before and after each one. Every one of those 6 flipped
-``solved: false -> true`` at the moment this session's request was sent.
-This is real, live confirmation for those 6 specifically -- not a static
-estimate -- obtained without touching ``verifier/``, ``orchestrator/``,
-or ``api/`` (this task's own constraint); it does not substitute for the
-real orchestrator/Verifier pipeline a later phase will build, and it
-covers 6 of 15, not all 15.
+For ``loginAdminChallenge``, ``loginBenderChallenge``,
+``loginJimChallenge``, ``unionSqlInjectionChallenge``,
+``dbSchemaChallenge`` and ``uploadTypeChallenge``, the request a mapped
+template renders was sent by hand to the live container and
+``GET /api/Challenges`` was polled before and after. This does not
+exercise the orchestrator/Verifier pipeline. See FINDING 4 for a caveat on
+``uploadTypeChallenge``.
 
-Two further things surfaced while confirming ``loginBenderChallenge``/
-``loginJimChallenge`` specifically, worth calling out since the task's
-own brief counted all 5 SQLi challenges as already covered by existing
-templates: that was not quite right. The two pre-existing login
-templates are a generic ``' OR 1=1--`` tautology (confirmed live in this
-session to log in as ``admin@juice-sh.op``, id 1 -- whichever row SQLite
-returns first for that query, not "any" row in a sense useful to this
-challenge set) and an admin-specific comment-truncation template.
-Neither one targets Bender's or Jim's account specifically, so neither
-``loginBenderChallenge`` nor ``loginJimChallenge`` actually had a
-template that could solve it before this session's two new, trivial
-(same mechanism, different email) templates were added.
+``loginBenderChallenge`` and ``loginJimChallenge`` need their own
+account-specific templates: the generic ``' OR 1=1--`` tautology logs in as
+``admin@juice-sh.op``, the first row SQLite returns.
 
-FINDING 4 -- the Juice Shop container is shared across concurrent
-work in this round; a clean before/after diff matters, a point-in-time
-solved count does not.
+FINDING 4 -- the Juice Shop container can be shared, so use a before/after
+diff, not a point-in-time solved count.
 --------------------------------------------------------------------------
-``uploadTypeChallenge`` showed ``solved: true`` the first time this
-session polled ``GET /api/Challenges`` for it -- including once
-immediately before this session had sent any upload request of its own.
-This session's own upload attempt also returned the expected result
-(HTTP 204, consistent with ``routes/fileUpload.ts``'s real logic), so
-this mapping is still recorded as ``live_confirmed`` below, but credit
-for the *first* solve cannot honestly be claimed -- something else
-(plausibly a concurrently-running agent in this same round, per this
-task's own framing) most likely solved it first. This is exactly why
-``score_run()`` below is a before/after diff, not a point-in-time count:
-a real evaluation run needs to snapshot ``GET /api/Challenges`` at its
-own start and diff against that, never assume a pristine all-``false``
-baseline.
+Challenges may already be solved when a run starts.
+``uploadTypeChallenge`` already showed ``solved: true`` before its mapped
+request was first sent; that request returned the expected HTTP 204, but
+the first solve cannot be credited to it. ``score_run()`` therefore diffs
+against a snapshot taken at the start of the run.
 
-FINDING 5 -- two real Injection-category challenges this task's own
-brief never mentioned.
+FINDING 5 -- two Injection-category challenges are outside the denominator.
 --------------------------------------------------------------------------
-Juice Shop's real "Injection" category has 14 challenges. The task
-brief's own static read of that category lists 5 real SQLi + 3 NoSQL +
-1 SSTI + 3 AI/LLM = 12, and explicitly classifies all of the other
-things in that category as one of those four buckets -- but 12 != 14.
-The 2 missing keys, confirmed from the real v20.3.0 source:
-
-- ``christmasSpecialChallenge`` -- its real solved-check
-  (``routes/order.ts``) is pure business logic: place an order containing
-  the (hidden/soft-deleted) Christmas-special product's id. SQLi is only
-  needed to *discover* that id (the existing/new UNION search templates
-  can do that part); the actual verification is an unrelated basket +
-  checkout flow this payload library does not model at all. Not counted
-  in the 15; recorded in ``DENOMINATOR_DISCREPANCIES_FOUND`` below.
-- ``ephemeralAccountantChallenge`` -- its real solved-check
+- ``christmasSpecialChallenge`` -- its solved-check (``routes/order.ts``)
+  requires ordering a hidden product. SQLi only helps discover the product
+  id; this payload library does not model the basket + checkout flow.
+- ``ephemeralAccountantChallenge`` -- its solved-check
   (``routes/login.ts`` + ``models/user.ts``) requires logging in as
-  ``acc0unt4nt@juice-sh.op`` with ``role: 'accounting'`` via a UNION-
-  based login-bypass that *fabricates* a row for an email that has never
-  really been inserted (``models/user.ts`` has an explicit
-  ``afterValidate`` hook that rejects any real attempt to create that
-  row, by design). This needs a column-accurate UNION against the full
-  real Users table shape -- a genuinely different, more sophisticated
-  technique than any existing or newly-added login template in this
-  session, not attempted live due to this task's 1-3-new-template
-  budget. Not counted in the 15; recorded in
-  ``DENOMINATOR_DISCREPANCIES_FOUND`` below as a documented, honest gap.
-
-Neither of these changes the owner-set 15-challenge denominator this
-module scores against -- that is an owner decision -- but both are
-real, confirmed, and worth surfacing.
+  ``acc0unt4nt@juice-sh.op`` with ``role: 'accounting'`` through a UNION
+  that fabricates a Users row which is never really inserted. No template
+  does this yet.
 """
 
 from __future__ import annotations
@@ -251,24 +117,23 @@ VulnClass = Literal["sqli", "xss", "upload_traversal", "rce", "injection_other"]
 _VULN_CLASSES: tuple[VulnClass, ...] = ("sqli", "xss", "upload_traversal", "rce", "injection_other")
 
 MappingStatus = Literal[
-    # This session directly observed GET /api/Challenges flip this exact
-    # key False -> True, immediately after sending the named template's
+    # GET /api/Challenges was observed flipping this exact key
+    # False -> True immediately after sending the named template's
     # (or an identically-shaped) rendered request against the real
     # container. The strongest status this module can assign.
     "live_confirmed",
     # A template targets the right endpoint/mechanism and its payload
     # content matches what Juice Shop's own solved-check actually scans
-    # for (confirmed by reading the real source), but this session did
-    # not personally send it and observe the flip.
+    # for (confirmed by reading the real source), but the
+    # request has not been sent and the flip observed.
     "template_match_plausible",
     # A template exists and targets the right endpoint/mechanism, but its
     # payload CONTENT does not satisfy Juice Shop's own real solved-check
     # (confirmed by reading the real source) -- e.g. a canary-customized
     # payload where the real check needs the exact literal official
     # string, or a constant-only UNION where the real check needs actual
-    # table data. Listed separately from "no_template_gap" because a
-    # future agent fixing the payload, not building new infrastructure,
-    # is enough to close this one.
+    # table data. Listed separately from "no_template_gap" because
+    # fixing the payload is enough to close this one.
     "template_exists_payload_mismatch",
     # No template in this library's current set targets this challenge's
     # real mechanism at all.
@@ -333,11 +198,11 @@ _GATED_DOCKER = (
 )
 
 # ---------------------------------------------------------------------------
-# The owner-set, 15-challenge in-scope denominator: 5 SQLi + 9 XSS + 1 upload.
+# The 15-challenge in-scope denominator: 5 SQLi + 9 XSS + 1 upload.
 # ---------------------------------------------------------------------------
 
 IN_SCOPE_CHALLENGES: tuple[ChallengeMapping, ...] = (
-    # --- SQLi (5) -- ALL confirmed NOT gated; all 5 live_confirmed this session. ---
+    # --- SQLi (5) -- ALL confirmed NOT gated; all 5 live_confirmed. ---
     ChallengeMapping(
         key="loginAdminChallenge",
         name="Login Admin",
@@ -696,7 +561,7 @@ IN_SCOPE_CHALLENGES: tuple[ChallengeMapping, ...] = (
             "Heroku])."
         ),
     ),
-    # --- Upload (1) -- confirmed NOT gated; live_confirmed this session. ---
+    # --- Upload (1) -- confirmed NOT gated; live_confirmed. ---
     ChallengeMapping(
         key="uploadTypeChallenge",
         name="Upload Type",
@@ -767,10 +632,8 @@ RCE_TRACKED_SEPARATELY: tuple[ChallengeMapping, ...] = (
 )
 
 # ---------------------------------------------------------------------------
-# Real Injection-category challenges this task's own brief never mentioned
-# -- see FINDING 5 in this module's docstring. NOT part of the 15-challenge
-# denominator (changing that denominator is an owner decision); recorded
-# here, structurally, so the discrepancy is not lost in prose alone.
+# Injection-category challenges that are NOT part of the 15-challenge
+# denominator -- see FINDING 5 in this module's docstring.
 # ---------------------------------------------------------------------------
 
 DENOMINATOR_DISCREPANCIES_FOUND: tuple[ChallengeMapping, ...] = (
@@ -855,7 +718,7 @@ def get_mapping(key: str) -> "ChallengeMapping | None":
 
 
 # ---------------------------------------------------------------------------
-# Static coverage summary -- "the real, honest number" the task asks for.
+# Static coverage summary.
 # ---------------------------------------------------------------------------
 
 
@@ -890,24 +753,18 @@ def static_coverage_summary(
     rather than conflated into one misleading number:
 
     - ``has_plausible_template``: how many challenges have a template
-      (existing or added this session) whose payload content actually
-      matches what Juice Shop's own real solved-check scans for --
-      ``status in ("live_confirmed", "template_match_plausible")``. This
-      is the number the task's own prompt asks for: "out of the 15
-      in-scope challenges, how many does this project's template set
-      (after your additions) actually have a plausible template for."
+      whose payload content
+      matches what Juice Shop's own solved-check scans for --
+      ``status in ("live_confirmed", "template_match_plausible")``.
     - ``has_template_and_reachable_in_current_sandbox``: the same, minus
-      whatever is ``structurally_gated_in_sandbox`` right now (FINDING 1).
-      This is the number that actually matters for a live run against
-      THIS project's current sandbox deployment, until that gets fixed.
+      whatever is ``structurally_gated_in_sandbox`` (see FINDING 1 for which
+      sandbox config those flags describe).
 
     This is a STATIC estimate from reading templates and real source
     code, not a live-verified ``solved=true`` count -- except for the
     subset individually marked ``live_confirmed`` (see each
-    ``ChallengeMapping.notes`` for exactly what was personally observed
-    this session). A full live run, once the rest of the stack this task
-    does not own is wired up, is the only way to get a complete
-    live-verified number for every challenge -- Juice Shop's own
+    ``ChallengeMapping.notes`` for exactly what was observed). Only a full
+    live run gives a live-verified number for every challenge -- Juice Shop's own
     solved-check logic can be, and in several cases documented above
     actually is, stricter than "a plausible-looking exploit happened".
     """
@@ -934,8 +791,7 @@ def static_coverage_summary(
 
 
 # ---------------------------------------------------------------------------
-# Live diffing -- what evaluation/run_benchmark.py (a later phase, not
-# built by this task) is expected to import and call after every real scan.
+# Live diffing -- scores a real scan from two snapshots.
 # Pure functions: take already-fetched GET /api/Challenges `data` lists in,
 # no network calls of their own, fully unit-testable.
 # ---------------------------------------------------------------------------
@@ -1035,14 +891,12 @@ def fetch_challenges(
     """Fetch the live ``data`` list from Juice Shop's own
     ``GET /api/Challenges`` endpoint.
 
-    For ``evaluation/run_benchmark.py`` (a later phase, not built by this
-    task) to call once before and once after a real scan, then hand both
+    Call once before and once after a real scan, then hand both
     snapshots to ``score_run()``. Uses only ``urllib.request`` (standard
     library) so this package gains no new runtime dependency. Raises
     whatever ``urllib.error.URLError``/``TimeoutError`` the underlying
     request raises on failure -- this function does not swallow or retry
-    errors; that policy belongs to the caller (``run_benchmark.py``),
-    which will have its own retry/backoff conventions once it exists.
+    errors; that policy belongs to the caller.
     """
     url = base_url.rstrip("/") + "/api/Challenges"
     with urllib.request.urlopen(url, timeout=timeout) as resp:

@@ -53,8 +53,7 @@ class RoutingPolicyViolation(ValueError):
 def _field(obj: Any, name: str, default: Any = None) -> Any:
     """Read `name` off `obj`, which may be a plain dict (as parsed from a
     JSON request/config body) or any object exposing it as an attribute
-    -- "an LlmConfig-like object", per this module's brief, deliberately
-    not pinned to one concrete type.
+    -- an LlmConfig-like object, deliberately not pinned to one concrete type.
     """
     if obj is None:
         return default

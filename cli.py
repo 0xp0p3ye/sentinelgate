@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """cli.py -- the `sentinelgate` CLI (repo root).
 
-Ground truth this module implements, read in full before writing any of this, not assumed:
+Implements:
   - action.yml      (the exact invocation shape this CLI must match: `sentinelgate scan --config
                       <path> --output-json <path>` plus optional `--vuln-classes`/
                       `--llm-provider`/`--llm-api-key-env`/`--confidence-threshold`/
@@ -15,13 +15,10 @@ Ground truth this module implements, read in full before writing any of this, no
                       "any abnormal termination also means block" -- see :func:`main`)
   - guardrails/POLICY.md Sec5.3 ("been told the tradeoff", concretely): a CLI warning banner at
                       scan start whenever `llm.scope=planning_and_raw_content`, naming the
-                      provider (see :func:`_print_raw_content_cloud_disclosure_banner`) -- this
-                      did not exist in this module before; added alongside the fix making
-                      `build_scan_request` stamp a real `llm.raw_content_tradeoff_acknowledged_at`
-                      (api/openapi.yaml `LlmConfig`) whenever a config file sets
-                      `raw_content_tradeoff_acknowledged=true` without already supplying its own
-                      timestamp -- THIS invocation is genuinely when that acknowledgment is being
-                      exercised, not a proxy for it.
+                      provider (see :func:`_print_raw_content_cloud_disclosure_banner`).
+                      `build_scan_request` also stamps `llm.raw_content_tradeoff_acknowledged_at`
+                      (api/openapi.yaml `LlmConfig`) when a config file sets
+                      `raw_content_tradeoff_acknowledged=true` without its own timestamp.
 
 SERVER LIFECYCLE -- IN-PROCESS THREAD, NOT A SUBPROCESS (a deliberate choice, documented here):
 this CLI starts ``api/main.py``'s real FastAPI app via an in-process ``uvicorn.Server`` run on a
@@ -32,12 +29,10 @@ already runs with the right interpreter and working directory to import ``api.ma
 protocol, which an in-process ``threading.Thread`` + ``uvicorn.Server.should_exit`` flag already
 gives for free; (c) confirmed directly against the installed ``uvicorn`` (0.30.1) source that
 ``Server.capture_signals()`` already detects "not the main thread" and skips signal-handler
-registration entirely (no crash, no workaround needed) -- this was verified against the real
-installed package, not assumed from documentation. The one accepted tradeoff: picking a free
-port via a bind-then-close probe socket (see ``_find_free_port``) has a small, standard,
-accepted TOCTOU race (something else could grab the same port in the gap) -- the same tradeoff
-every "find a free ephemeral port" tool makes; not treated as a real risk for one short-lived,
-localhost-only scan.
+registration entirely. The one accepted tradeoff: picking a free port via a bind-then-close probe
+socket (see ``_find_free_port``) has a small, standard, accepted TOCTOU race (something else could
+grab the same port in the gap) -- the same tradeoff every "find a free ephemeral port" tool makes;
+not treated as a real risk for one short-lived, localhost-only scan.
 
 EXIT CODE CONTRACT (docs/api-contract.md Sec4): 0=pass, 1=block, 2=inconclusive -- and 2 for
 ANY of this CLI's own internal errors too (config parse failure, the server never coming up, an

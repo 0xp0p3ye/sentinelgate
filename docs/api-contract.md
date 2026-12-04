@@ -95,8 +95,7 @@ than redeclaring it, so the two cannot drift apart.
   PortSwigger lab) with no isolation claim at all. Do not read any field in
   this report as implying a stronger (kernel/VM-level) guarantee than
   Docker itself provides — a future schema version would add a `kernel`
-  value only once that capability actually exists (see the gVisor/Falco
-  verification spike tracked in `to-do.md`).
+  value only once that capability actually exists.
 - **`llm`** (`provider`, `model`) and **`budget_usage`**
   (`steps_used`/`tokens_used`/`wall_clock_seconds_used`/`spend_usd_used`) —
   what actually ran and what it cost. No key material ever appears here or
@@ -164,9 +163,9 @@ see `guardrails/POLICY.md`), never `confirmed_exploitable` with a low
 score and never a silent `not_exploitable`. By the time a finding reaches
 `gate_verdict` derivation with `verdict=confirmed_exploitable`, confidence
 has already cleared the bar — re-checking it at rule 1 would just be a
-second, redundant gate on the same fact. This also closes a fail-open path
-an earlier draft of this contract had (a confirmed, telemetry-backed
-exploit could ship if its confidence landed under the threshold) — the
+second, redundant gate on the same fact. This avoids a fail-open path in
+which a confirmed, telemetry-backed exploit ships because its confidence
+landed under the threshold — the
 project's own acceptance rule is "never pass a provably-exploitable build,
 zero false-negatives," and this derivation now matches that exactly: once
 exploitability is confirmed, it always blocks, regardless of confidence.
@@ -197,15 +196,9 @@ policy at `guardrails/`) or the guardrail-policy default when the request
 omits it. It is always recorded in the report, so `gate_verdict` can be
 reproduced from the report alone without re-fetching the original request.
 
-**Resolved (was an owner-confirm flag in the first draft of this
-contract):** the first draft had `confidence_threshold_applied` re-checked
-at gate-derivation time, which let a confirmed, telemetry-backed exploit
-ship if its confidence landed under the bar — a fail-open path that
-contradicted the project's own acceptance rule ("never pass a
-provably-exploitable build, zero false-negatives"). Fixed by moving the
-threshold check to Verifier finding-construction time instead (see "Where
-confidence actually applies" above): a `confirmed_exploitable` finding now
-always blocks, full stop, with no confidence escape hatch at this layer.
+The threshold is applied when the Verifier constructs a finding, not at
+gate-derivation time (see "Where confidence actually applies" above): a
+`confirmed_exploitable` finding always blocks, full stop, with no confidence escape hatch at this layer.
 
 ## 3a. Human-in-the-loop (reviewable findings)
 
@@ -236,11 +229,10 @@ it, not a restatement, so the two cannot drift apart silently).
   shortcut), keyed by `(commit_sha|image_digest, finding_id)` — never by
   `scan_id`, which `POST /scans` mints fresh every call.
 
-**Resolved 2026-10-31 (owner picked a default — see `to-do.md`):** the
-dashboard is promoted from pure reporting-only to the **durable system of
-record** for this one additional purpose. It already needs a persistent
-store (Postgres) to list scan history, so it reuses that store rather than
-standing up a second durable service. Concretely:
+The dashboard is also the **durable system of record** for this one
+additional purpose. It already needs a persistent store (Postgres) to list
+scan history, so it reuses that store rather than standing up a second
+durable service. Concretely:
 - The dashboard exposes one narrowly-scoped **write** endpoint —
   `POST /reviews` — accepting exactly §6.3's shape (`commit_sha|
   image_digest`, `finding_id`, `decision`, `reviewer_identity`, `reason`).
@@ -339,9 +331,7 @@ dashboard has no separate endpoint to fetch the rest.
 
 ## 6. Deliberately out of scope (flagged, not built)
 
-Per the Phase 0 brief: keep this lean to what the four vuln classes and the
-pipeline actually require, and flag anything more as a note rather than
-building it.
+The API is kept to what the four vuln classes and the pipeline require.
 
 - **Authentication/authorization for calling this API** (API keys,
   sessions, OAuth). This API is invoked by the SentinelGate CLI/Docker

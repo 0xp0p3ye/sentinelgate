@@ -1,6 +1,6 @@
 """orchestrator/graph.py -- the LangGraph wiring that turns one scan request into a real run.
 
-Ground truth this module implements, read in full before writing any of this, not assumed:
+Implements:
   - agents/base.py             (``make_langgraph_node``'s real signature/return shape --
                                  ``{"findings": [...], "agent_run_results": [...]}``, where
                                  ``"findings"`` is the AGENT's own non-authoritative self-report
@@ -32,8 +32,8 @@ time -- cannot see):
   1. **A budget breach that happens AFTER a class's phase-1 coverage already fully completed.**
      ``verify_finding`` only treats ``AgentRunResult.stopped_reason == "budget_exhausted"`` as
      meaningful when coverage is NOT proven (its own documented, correct-for-ITS-job design,
-     narrowed specifically because this environment's ``stopped_reason="llm_error"`` fires on
-     EVERY run here and must not be treated the same way -- see its module docstring's "AGENT-
+     narrowed because ``stopped_reason="llm_error"`` fires on every run with no model
+     available and must not be treated the same way -- see its module docstring's "AGENT-
      FAILURE PRECEDENCE"). If phase 1 finished cleanly and phase 2 then hit the budget ceiling,
      ``verify_finding`` legitimately scores a real ``not_exploitable`` from real, fully-checked
      phase-1 telemetry -- which can land as high as R4/PASS. guardrails/POLICY.md Sec2.4 is
@@ -45,15 +45,14 @@ time -- cannot see):
   2. **No telemetry collector was reachable AT ALL for this scan.** ``verify_finding`` given an
      empty ``flow_records`` list correctly derives R8 (``coverage_not_proven``) -- a real,
      meaningful, SPECIFIC statement ("the collector ran, this class's coverage specifically
-     wasn't proven"). This project's mitmproxy flow log lives in a Docker named volume with no
-     documented host bind-mount path, and Docker is not running in this task's environment at
-     all -- so "the collector itself could not even be consulted" is a materially different,
-     STRONGER statement, matching ``api/evidence_report.schema.json``'s own
-     ``InconclusiveReason.telemetry_failure`` wording exactly. See ``_load_flow_records``'s
-     ``telemetry_reachable`` return value and ``_override_telemetry_unreachable``. Distinguished
-     from "the collector ran, wrote files for other scans, but genuinely has nothing for THIS
-     scan_id" (``flows_root`` exists as a directory, just no ``<scan_id>.jsonl`` in it) -- that
-     case is left as ``verify_finding``'s own, correctly-derived R8, uncorrected.
+     wasn't proven"). When ``flows_root`` is unset or is not a directory, "the collector itself
+     could not even be consulted" is a materially different, STRONGER statement, matching
+     ``api/evidence_report.schema.json``'s own ``InconclusiveReason.telemetry_failure`` wording
+     exactly. See ``_load_flow_records``'s ``telemetry_reachable`` return value and
+     ``_override_telemetry_unreachable``. Distinguished from "the collector ran, wrote files for
+     other scans, but genuinely has nothing for THIS scan_id" (``flows_root`` exists as a
+     directory, just no ``<scan_id>.jsonl`` in it) -- that case is left as ``verify_finding``'s
+     own, correctly-derived R8, uncorrected.
 
 WHY "findings" (the state key ``make_langgraph_node`` itself writes) IS NOT REUSED: each agent
 node's returned dict already uses the key ``"findings"`` for
@@ -190,8 +189,7 @@ class ThreadSafeBudgetTracker:
     (CPython's GIL already makes a single dict/int mutation atomic enough that the unprotected
     version rarely visibly corrupts state in a short test run) -- this is a correctness fix for
     the general case (two agent threads concurrently incrementing the same shared scan-aggregate
-    counters), not a response to an observed failure in this environment specifically. Flagged
-    as such, not claimed load-tested.
+    counters). It has not been load-tested.
     """
 
     def __init__(self, inner: BudgetTracker) -> None:
@@ -323,20 +321,17 @@ def _canaries_from_http_calls(agent_result: AgentRunResult) -> dict[str, str]:
     (never reimplemented) against a synthetic ``{"url": ...}`` pseudo-record built from each
     real HTTP call this agent itself made -- BUT ``agents.base.ExploitAgent._send_payload_template``
     sets ``HttpCallRecord.url = target.base_url + rendered.path`` BEFORE httpx appends any
-    ``params=``/form/body content (confirmed directly against that real function, not assumed):
-    for a query-param-based template (most of them -- e.g.
+    ``params=``/form/body content: for a query-param-based template (most of them -- e.g.
     ``agents.payloads.sqli.juiceshop_search_union_canary_sqlite_master``'s canary lives in
     ``query_params_template``, never in ``path_pattern``), this recovers NOTHING, because the
-    canary was never in the recorded ``url`` string to begin with. It only ever finds something
-    for a template whose canary is embedded directly in the URL PATH itself (e.g. an LFI/path-
-    traversal template reading ``/../../{{SG_CANARY}}``). This is therefore a narrow, genuinely
-    useful-but-limited second recovery path, not the general-purpose one this function's own
-    first-draft docstring overclaimed (caught by this task's own advisor review, not by a test --
-    see this task's final response) -- ``verify_finding``'s own ``canaries_by_payload_id``
-    parameter treats whatever this returns as an override, falling back to searching the real
-    flow log itself (via ``extract_canary`` against the REAL flow record, which DOES capture the
-    full query string) for any ``payload_id`` not covered here, so correctness never depends on
-    this function finding anything.
+    canary was never in the recorded ``url`` string to begin with. It only ever finds something for
+    a template whose canary is embedded directly in the URL PATH itself (e.g. an LFI/path-
+    traversal template reading ``/../../{{SG_CANARY}}``). This is therefore a narrow second
+    recovery path, not a general-purpose one: ``verify_finding``'s own ``canaries_by_payload_id``
+    parameter treats whatever this returns as an override, falling back to searching the real flow
+    log itself (via ``extract_canary`` against the REAL flow record, which DOES capture the full
+    query string) for any ``payload_id`` not covered here, so correctness never depends on this
+    function finding anything.
     """
     recovered: dict[str, str] = {}
     for call in agent_result.http_calls:
@@ -827,27 +822,21 @@ def _agent_run_result_to_dict(result: AgentRunResult) -> dict[str, Any]:
     ``dataclasses.asdict`` so a future ``AgentRunResult`` field that is not itself trivially
     serializable (e.g. anything callable) cannot break trace persistence.
 
-    ``transcript`` ("model thinking" visibility -- a later task's own brief): ``agents.base.
-    ExploitAgent.run()`` already builds ``AgentRunResult.transcript`` as the real phase-2
-    tool-calling message history (system prompt, RAG/baseline observations, every assistant
-    message INCLUDING its ``tool_calls``, every ``role="tool"`` result, every re-prompt nudge) --
-    that field already existed before this task; the actual gap closed HERE is that this
-    function, the one boundary between an in-memory ``AgentRunResult`` and the persisted
-    ``agent_traces/<scan_id>.json`` file, was silently dropping it. Nothing in ``agents/base.py``
-    was changed to do this -- see that module's own docstring/this task's final write-up for why
-    that heavily-tested, security-sensitive module did not need to be touched at all.
+    ``transcript`` is the phase-2 tool-calling message history built by
+    ``agents.base.ExploitAgent.run()``: system prompt, RAG/baseline observations, every assistant
+    message including its ``tool_calls``, every ``role="tool"`` result, and every re-prompt nudge.
 
     Safe to persist verbatim, not merely convenient: every transcript entry is the EXACT dict
     object ``agents.base.ExploitAgent.run()`` also appended to the real ``messages`` list it sent
-    to the LLM (same list, same references -- confirmed by reading that loop), so any untrusted
-    content inside it (an HTTP response body, a RAG chunk) already went through
-    ``guardrails.prompt_injection.wrap_observation`` BEFORE it ever reached either list --
-    persisting ``transcript`` cannot bypass or duplicate-unwrap that wrapping, because there is
-    no unwrapped form anywhere in this object to begin with; it only ever holds what the model
-    itself was actually shown. ``getattr(..., "transcript", None) or []`` defends only against a
-    hypothetical non-``AgentRunResult`` ``AgentLike`` result stand-in that predates this field
-    (every real caller/test fixture already supplies it -- see ``orchestrator/tests/_fixtures.py``
-    ``make_agent_run_result``), never because a real run can omit it.
+    to the LLM (same references), so any untrusted content inside it (an HTTP response body, a RAG
+    chunk) already went through ``guardrails.prompt_injection.wrap_observation`` BEFORE it ever
+    reached either list -- persisting ``transcript`` cannot bypass or duplicate-unwrap that
+    wrapping, because there is no unwrapped form anywhere in this object to begin with; it only
+    ever holds what the model itself was actually shown. ``getattr(..., "transcript", None) or []``
+    defends only against a hypothetical non-``AgentRunResult`` ``AgentLike`` result stand-in that
+    predates this field (every real caller/test fixture already supplies it -- see
+    ``orchestrator/tests/_fixtures.py`` ``make_agent_run_result``), never because a real run can
+    omit it.
     """
     return {
         "vuln_class": result.vuln_class,

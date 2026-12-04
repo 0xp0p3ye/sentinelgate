@@ -6,11 +6,11 @@ Thin wiring layer: ``agents.base.ExploitAgent`` + ``agents.payloads.get_payloads
 (``agents.grounding.ground_with_rag``). See agents/base.py's module docstring for the two-phase
 run this agent actually executes.
 
-Per ``agents/payloads/upload_traversal.py``'s own module docstring (confirmed on disk): DVWA's
-upload endpoint applies ``basename()`` to the uploaded filename, which neutralizes filename-based
-traversal there -- so path traversal against DVWA is really tested through its *separate* File
-Inclusion module, chained plant-then-read-back with the upload module via one shared canary. This
-agent's system prompt reflects that distinction.
+Per ``agents/payloads/upload_traversal.py``'s module docstring, DVWA's upload endpoint applies
+``basename()`` to the uploaded filename, which neutralizes filename-based traversal there -- so path
+traversal against DVWA is really tested through its *separate* File Inclusion module, chained
+plant-then-read-back with the upload module via one shared canary. This agent's system prompt
+reflects that distinction.
 """
 from __future__ import annotations
 

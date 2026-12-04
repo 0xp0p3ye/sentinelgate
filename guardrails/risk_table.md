@@ -39,6 +39,4 @@ cross-referenced to the section of `POLICY.md` that specifies them in full.
   decisive control, not the delimiting/classifier mechanisms alone — delimiting is explicitly
   named a soft control in `POLICY.md`, and a risk table that implied it was sufficient on its own
   would overstate this project's actual prompt-injection resistance.
-- Rows 7 and 8 are new, per the gap this table is specifically written to close (tracked in
-  `to-do.md` under "SentinelGate prototype - report gaps to close before Review II submission",
-  item I3).
+- Rows 7 and 8 are new.

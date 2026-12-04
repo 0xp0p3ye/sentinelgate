@@ -1,0 +1,30 @@
+# Scan OWASP Juice Shop using the Groq + NVIDIA NIM key pool from .env.
+# Run with: ./start.sh scan
+# Raw responses from the target are sent to those providers; use
+# sentinelgate.yml to keep everything on a local Ollama model instead.
+
+target:
+  ref: ./sandbox/juice-shop/docker-compose.fragment.yml
+  name: "OWASP Juice Shop"
+
+# rce is left out: Juice Shop has no OS command injection to find.
+vuln_classes:
+  - sqli
+  - xss
+  - upload_traversal
+
+llm:
+  provider: openai
+  api_key_env: __SENTINELGATE_SHARED_GROQ_NIM_POOL__ # marker for the key pool, not a real variable
+  scope: planning_and_raw_content
+  raw_content_tradeoff_acknowledged: true
+
+budget:
+  max_steps: 80
+  max_tokens: 220000
+  max_wall_clock_seconds: 2400
+
+confidence_threshold: 0.7
+confidence_review_floor: 0.05
+
+dashboard_report_url: http://localhost:8090/ingest

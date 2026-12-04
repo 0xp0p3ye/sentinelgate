@@ -39,6 +39,7 @@ depend on that, though.)
 from __future__ import annotations
 
 import asyncio
+import json
 import copy
 import os
 import re
@@ -977,6 +978,12 @@ async def _check_constraint_and_uniqueness_body() -> None:
         await repository.create_scan(
             conn, scan_id=scan_b, commit_sha=commit_b, target_ref="x", vuln_classes_requested=["sqli"]
         )
+        # Only a scan with a stored report can be reviewed.
+        for scan_id in (scan_a, scan_b):
+            await conn.execute(
+                "INSERT INTO evidence_reports (scan_id, report) VALUES (%s, %s)",
+                (scan_id, json.dumps({"scan_id": str(scan_id)})),
+            )
         async with conn.transaction():
             await conn.execute(
                 """

@@ -291,9 +291,9 @@ def test_cors_header_present_for_allowed_origin(make_client):
     """Advisor-flagged risk: no pytest test catches a missing CORS header by
     default, so this proves the frontend's dev origin is actually allowed."""
     client, _ = make_client()
-    r = client.get("/healthz", headers={"Origin": "http://localhost:5173"})
+    r = client.get("/healthz", headers={"Origin": "http://localhost:3000"})
     assert r.status_code == 200
-    assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
 
 
 def test_cors_preflight_for_post_reviews(make_client):
@@ -306,13 +306,13 @@ def test_cors_preflight_for_post_reviews(make_client):
     r = client.options(
         "/reviews",
         headers={
-            "Origin": "http://localhost:5173",
+            "Origin": "http://localhost:3000",
             "Access-Control-Request-Method": "POST",
             "Access-Control-Request-Headers": "content-type",
         },
     )
     assert r.status_code == 200
-    assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
     assert "POST" in r.headers.get("access-control-allow-methods", "")
     assert fake_conn.calls == []
 
@@ -1129,13 +1129,13 @@ def test_cors_preflight_for_put_config_vendor(make_client):
     r = client.options(
         f"/config/vendors/{uuid.uuid4()}",
         headers={
-            "Origin": "http://localhost:5173",
+            "Origin": "http://localhost:3000",
             "Access-Control-Request-Method": "PUT",
             "Access-Control-Request-Headers": "authorization,content-type",
         },
     )
     assert r.status_code == 200
-    assert r.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
     assert "PUT" in r.headers.get("access-control-allow-methods", "")
     assert fake_conn.calls == []
 

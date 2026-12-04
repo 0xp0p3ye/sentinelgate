@@ -188,9 +188,8 @@ services:
     # file capability — is also closed here on purpose, by
     # `no-new-privileges` above: that flag's entire point is to stop a
     # process from gaining capabilities via a setuid/setcap binary at
-    # exec time. (An earlier draft of this fragment added NET_RAW to
-    # cap_add to "fix" this — that was wrong; it does nothing for a
-    # www-data-owned process and would have been live, unused attack
+    # exec time. (Do not add NET_RAW to cap_add to "fix" this:
+    # it does nothing for a www-data-owned process and would be unused attack
     # surface — raw sockets enable packet crafting/ARP spoofing on the
     # sandbox network — for no actual benefit.)
     #

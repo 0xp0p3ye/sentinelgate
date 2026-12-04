@@ -41,8 +41,7 @@ Three mitmproxy hooks enforce the target allowlist, in increasing order of
                       its OWN DNS resolution for the real connection AFTER
                       this hook returns -- so this backstop NARROWS the
                       DNS-rebinding window between request()'s check and
-                      the real connection, it does not fully CLOSE it (an
-                      earlier draft of this comment overclaimed "closing").
+                      the real connection, it does not fully CLOSE it.
                       This is an accepted, bounded gap, not a fix deferred:
                       the only two hostnames a `sandbox-private` allowlist
                       entry can legitimately resolve through in this
@@ -173,12 +172,10 @@ class SentinelGatePolicy:
     # -- mitmproxy lifecycle hooks ------------------------------------------
     def load(self, loader) -> None:  # noqa: ANN001 - mitmproxy's own Loader type
         # Nothing to register: all configuration here is env-var driven
-        # (docker-compose.yml's mitmproxy service sets none today -- see
-        # this component's final write-up for why that matters for
-        # SENTINELGATE_DVWA_SECURITY_LEVEL specifically). This hook exists
-        # anyway, empty, because it's the conventional place other bundled
-        # mitmproxy addons declare options, and an empty-but-present load()
-        # is cheap documentation that nothing was simply forgotten.
+        # (docker-compose.yml's mitmproxy service sets
+        # SENTINELGATE_DVWA_SECURITY_LEVEL).
+        # Kept empty because it is the conventional place mitmproxy addons
+        # declare options.
         pass
 
     def running(self) -> None:

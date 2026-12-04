@@ -1,0 +1,10 @@
+# Everything needed to run the scanner, the dashboard backend and the tests.
+-r requirements.txt
+-r agents/requirements.txt
+-r api/requirements.txt
+-r dashboard/requirements.txt
+-r db/requirements.txt
+-r guardrails/requirements.txt
+-r orchestrator/requirements.txt
+-r rag/requirements.txt
+-r verifier/requirements.txt

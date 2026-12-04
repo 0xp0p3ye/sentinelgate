@@ -53,17 +53,13 @@ the target is actually vulnerable.
 TELEMETRY CONTRACT
 -------------------
 ``SuccessCriteria.evaluate`` is a real, callable function, not prose. It
-takes a single ``observation`` mapping -- the shape the (not-yet-built)
-Verifier/telemetry layer is expected to hand back for one detonation
+takes a single ``observation`` mapping -- the shape the
+Verifier/telemetry layer hands back for one detonation
 attempt -- and returns ``True`` only if that observation actually
 demonstrates the template's claimed effect. This is intentionally a
-plain ``Mapping[str, Any]``, not a frozen schema, because the real
-telemetry collector (mitmproxy flow log, Playwright DOM capture, DB/file
-canary read, OOB listener) is a later build phase this module cannot see
-yet; the keys below are this module's *proposed* contract for that future
-collector, documented so the next phase can either adopt them directly or
-adapt them with a clear sense of what shape every ``evaluate`` function in
-this library actually expects:
+plain ``Mapping[str, Any]``, not a frozen schema. Evidence comes from several
+collectors (mitmproxy flow log, Playwright DOM capture, DB/file canary read,
+OOB listener); every ``evaluate`` function in this library expects this shape:
 
     observation = {
         "canary": "<the nonce this detonation used>",

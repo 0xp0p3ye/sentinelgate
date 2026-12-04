@@ -3,11 +3,10 @@
 -- SentinelGate durable store: scan state, evidence reports, human_review
 -- decisions, and the target allowlist. Plain SQL, no extensions required.
 --
--- This is the durable system of record resolved in docs/api-contract.md
--- Sec3a/Sec5 (2026-10-31 owner decision, see to-do.md): the per-scan
--- backend is ephemeral (api/openapi.yaml's FastAPI process lives only for
--- one scan), so the dashboard -- backed by this schema -- is promoted to
--- the durable system of record for (a) every evidence report ever
+-- This is the durable system of record described in docs/api-contract.md
+-- Sec3a/Sec5: the per-scan backend is ephemeral (api/openapi.yaml's FastAPI
+-- process lives only for one scan), so the dashboard -- backed by this schema
+-- -- is the durable system of record for (a) every evidence report ever
 -- received, keyed by (commit_sha|image_digest), so a later recheck has
 -- something to re-derive gate_verdict from, and (b) human_review decisions
 -- recorded against a finding via the dashboard's one narrow write surface,
@@ -15,12 +14,11 @@
 --
 -- Idempotent by construction: every DDL statement uses IF NOT EXISTS, so
 -- running this file twice against the same database is a no-op the second
--- time, not an error. There is no separate versioned-migration tool here
--- (e.g. Alembic) -- the brief for this module asked for one idempotent
--- schema.sql, not a migration framework, so none was built; if the schema
--- needs to evolve later, add new idempotent ALTER TABLE ... IF NOT EXISTS
--- statements to this same file rather than editing existing CREATE TABLE
--- statements in place (they will not re-run against an existing table).
+-- time, not an error. There is no separate versioned-migration tool here (e.g.
+-- Alembic); if the schema needs to evolve later, add new idempotent ALTER
+-- TABLE ... IF NOT EXISTS statements to this same file rather than editing
+-- existing CREATE TABLE statements in place (they will not re-run against an
+-- existing table).
 --
 -- NOT auto-applied by docker-compose.yml: the top-level compose file does
 -- not mount this file into postgres's /docker-entrypoint-initdb.d, and
@@ -29,8 +27,7 @@
 -- Apply this file explicitly via db.repository.apply_schema(conn), which
 -- wraps the whole file in one transaction, or `psql ... -f db/schema.sql`.
 --
--- Ground truth this file was written against (read in full, not
--- summarized, before any table below was designed):
+-- Contracts this schema follows:
 --   api/evidence_report.schema.json   -- Finding/GateVerdict/InconclusiveReason shapes
 --   api/openapi.yaml                  -- ScanCreateRequest/ScanStatus/LlmConfig/Budget
 --   docs/api-contract.md Sec1,3,3a,5  -- endpoints, gate-verdict derivation, HITL, dashboard contract
@@ -184,18 +181,16 @@ CREATE TABLE IF NOT EXISTS evidence_reports (
 -- Normalized projection of evidence_reports.report -> findings[], so the
 -- dashboard and the review-lookup-by-(commit_sha|image_digest, finding_id)
 -- query (guardrails/POLICY.md Sec6.2.4) don't have to query into jsonb on
--- their hot paths. `summary` is included even though the task's own column
--- list didn't name it, because guardrails/POLICY.md Sec6.3's "list pending
--- reviews" interface contract needs finding details in the listing itself,
--- and Finding.summary is a required field on every finding -- cheap to
--- keep flat alongside the rest of this projection rather than re-opening
--- the jsonb just for that one field on every dashboard list render.
+-- their hot paths. `summary` is included because guardrails/POLICY.md Sec6.3's
+-- "list pending reviews" interface contract needs finding details in the
+-- listing itself, and Finding.summary is a required field on every finding --
+-- cheap to keep flat alongside the rest of this projection rather than
+-- re-opening the jsonb just for that one field on every dashboard list render.
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS findings (
     -- Finding.id (the jsonb's own `id`) is only unique WITHIN one scan's
     -- report, never globally -- so the primary key is the pair, not
-    -- finding_id alone. This also directly satisfies the brief's "index on
-    -- (scan_id, finding_id)" requirement: a primary key is a unique index.
+    -- finding_id alone.
     scan_id         uuid NOT NULL REFERENCES scans (scan_id) ON DELETE CASCADE,
     finding_id      text NOT NULL,
 
@@ -241,26 +236,24 @@ CREATE INDEX IF NOT EXISTS findings_reviewable_idx
 -- fresh on every POST /scans call and would make a decision unreachable
 -- from a later recheck of the same build (Sec6.2.3).
 --
--- DESIGN CHOICE (documented per the brief's own request): a finding may
--- have at most one LIVE decision. This is enforced as two partial unique
--- indexes below, not plain table-level UNIQUE constraints, specifically so
--- the uniqueness is scoped to "rows where that identifier is actually
--- present" via an explicit WHERE predicate, rather than relying on a reader
--- correctly recalling that a plain UNIQUE constraint's default NULLS
--- DISTINCT behavior already happens to do the right thing here. That
--- distinction matters because Postgres 15+ also offers an opt-in `UNIQUE
--- NULLS NOT DISTINCT` -- if someone "tightened" a plain UNIQUE constraint
--- on (commit_sha, finding_id) to that mode later, every digest-only review
--- of e.g. finding "sqli-1" (each for a different, unrelated build
--- identified only by image_digest) would start colliding with every other
--- digest-only review of "sqli-1", since they'd all share commit_sha=NULL.
--- The explicit `WHERE commit_sha IS NOT NULL` partial index can't silently
--- regress that way. Re-review (recording a second, superseding decision
--- for the same finding) is therefore deliberately NOT supported by this
--- schema as an accidental side effect of inserting a duplicate row -- it is
--- out of scope for this phase and should be a new, explicit feature
--- (e.g. a `superseded_at` column or a decisions-history table) if ever
--- needed, not a relaxation of this uniqueness rule.
+-- DESIGN CHOICE: a finding may have at most one LIVE decision. This is
+-- enforced as two partial unique indexes below, not plain table-level UNIQUE
+-- constraints, specifically so the uniqueness is scoped to "rows where that
+-- identifier is actually present" via an explicit WHERE predicate, rather than
+-- relying on a reader correctly recalling that a plain UNIQUE constraint's
+-- default NULLS DISTINCT behavior already happens to do the right thing here.
+-- That distinction matters because Postgres 15+ also offers an opt-in
+-- `UNIQUE NULLS NOT DISTINCT` -- if someone "tightened" a plain UNIQUE constraint on
+-- (commit_sha, finding_id) to that mode later, every digest-only review of
+-- e.g. finding "sqli-1" (each for a different, unrelated build identified only
+-- by image_digest) would start colliding with every other digest-only review
+-- of "sqli-1", since they'd all share commit_sha=NULL. The explicit
+-- `WHERE commit_sha IS NOT NULL` partial index can't silently regress that way.
+-- Re-review (recording a second, superseding decision for the same finding) is
+-- therefore deliberately NOT supported by this schema as an accidental side
+-- effect of inserting a duplicate row -- it should be a new, explicit feature
+-- (e.g. a `superseded_at` column or a decisions-history table) if ever needed,
+-- not a relaxation of this uniqueness rule.
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS human_reviews (
     id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -273,13 +266,13 @@ CREATE TABLE IF NOT EXISTS human_reviews (
     reviewer_identity    text NOT NULL,
     -- Required (non-empty) specifically when decision=confirm_not_exploitable
     -- (guardrails/POLICY.md Sec6.2.5) -- this is the only decision that can
-    -- turn a BLOCK/INCONCLUSIVE outcome into PASS, so it's the only one
-    -- that needs justification. The application layer (db/repository.py)
-    -- is the primary enforcement point here (per the brief), but the DB
-    -- layer backstops it too: note the explicit `reason IS NOT NULL AND`
-    -- below -- `reason <> ''` alone would be silently satisfied (CHECK
-    -- treats a NULL result as passing, not failing) if reason were NULL,
-    -- which would defeat the point of this constraint entirely.
+    -- turn a BLOCK/INCONCLUSIVE outcome into PASS, so it's the only one that
+    -- needs justification. The application layer (db/repository.py) is the
+    -- primary enforcement point here, but the DB layer backstops it too: note
+    -- the explicit `reason IS NOT NULL AND` below -- `reason <> ''` alone
+    -- would be silently satisfied (CHECK treats a NULL result as passing, not
+    -- failing) if reason were NULL, which would defeat the point of this
+    -- constraint entirely.
     reason              text,
     recorded_at         timestamptz NOT NULL DEFAULT now(),
 
@@ -343,41 +336,24 @@ CREATE TABLE IF NOT EXISTS target_allowlist (
 
 -- Seed: juice-shop and dvwa, the two sandbox targets this prototype ships.
 --
--- ASSUMPTION TO RECONCILE (flagged per this task's own brief -- the
--- mitmproxy-bridge agent's allowlist file was not visible to this task; as
--- of this writing, telemetry/, orchestrator/, dashboard/, verifier/,
--- agents/, llm/, and rag/ were all checked and contain no allowlist file
--- yet to reconcile against): target_id values ("juice-shop", "dvwa") are
--- this task's own convention -- short, readable, and valid against
--- config.schema.json's target_id pattern -- not copied from another
--- agent's file. base_url values are the sandbox containers' own Docker
--- DNS names and ports, taken directly from
--- sandbox/juice-shop/docker-compose.fragment.yml (container_name
--- sentinelgate-juice-shop, port 3000) and sandbox/dvwa/docker-compose.fragment.yml
--- (container_name sentinelgate-dvwa, port 80) -- both containers are on
+-- target_id values must match the ones used by the mitmproxy allowlist and
+-- satisfy config.schema.json's target_id pattern. Both containers are on
 -- internal-only networks with no published ports, reachable only through
--- the mitmproxy dual-homed bridge, so this base_url is the upstream address
--- behind that proxy, not a directly browsable URL from the host. If the
--- mitmproxy-bridge agent's own allowlist file uses different target_ids or
--- a different upstream-addressing convention, reconcile the two by editing
--- this seed, not the other way around (this file is additive/idempotent;
--- editing existing rows here is safe, re-running this file is not what
--- changes them).
+-- the mitmproxy dual-homed bridge, so base_url is the upstream address
+-- behind that proxy, not a directly browsable URL from the host. Re-running
+-- this file does not change rows that already exist (ON CONFLICT DO NOTHING).
 --
--- DVWA-SPECIFIC NOTE (read in full per this task's own brief before
--- touching anything DVWA-related): DVWA's security level is NOT determined
--- by this table, or by the DEFAULT_SECURITY_LEVEL env var alone -- a
--- `security` request cookie overrides both, unconditionally, with no CSRF
--- check (sandbox/dvwa/docker-compose.fragment.yml's own comment, confirmed
--- against digininja/DVWA's source). Pinning that cookie on every DVWA
--- request is the mitmproxy bridge's job (sandbox/README.md Sec4), not
--- this schema's -- this table only records DVWA's allowlist identity and
--- base_url, nothing about its runtime security-level behavior.
+-- DVWA-SPECIFIC NOTE: DVWA's security level is NOT determined by this table,
+-- or by the DEFAULT_SECURITY_LEVEL env var alone -- a `security` request
+-- cookie overrides both, unconditionally, with no CSRF check (see
+-- sandbox/dvwa/docker-compose.fragment.yml). Pinning that cookie on every DVWA
+-- request is the mitmproxy bridge's job (sandbox/README.md Sec4), not this
+-- schema's -- this table only records DVWA's allowlist identity and base_url,
+-- nothing about its runtime security-level behavior.
+--
 -- base_url uses Compose *service* names (juice-shop, dvwa), not container_name
--- (sentinelgate-juice-shop, sentinelgate-dvwa) -- confirmed as the actual integration
--- contract by telemetry/mitmproxy's own live verification and by the DVWA fragment's
--- own DB_SERVER: dvwa-db setting (service name, not container name). These URLs are
--- the logical target routed THROUGH the mitmproxy proxy (localhost:8080), not dialed
+-- (sentinelgate-juice-shop, sentinelgate-dvwa). These URLs are the logical
+-- target routed THROUGH the mitmproxy proxy (localhost:8080), not dialed
 -- directly -- see telemetry/mitmproxy/FLOW_LOG_FORMAT.md.
 INSERT INTO target_allowlist (target_id, base_url, network_class, isolation_claim, authorization_basis)
 VALUES
@@ -388,14 +364,10 @@ ON CONFLICT (target_id) DO NOTHING;
 -- ============================================================================
 -- llm_vendors
 --
--- Appended by a later task: dashboard-managed registry of LLM provider/
--- vendor configurations an operator can add through the config UI -- "add
--- more API keys or vendors for the app to use" (that task's own brief).
--- NOT YET read by orchestrator or agents (out of that task's scope, both
--- owned elsewhere): a row here registers a vendor in the durable store
--- only. Wiring an actual scan's LLM call to consult this table is a
--- separate, not-yet-built integration task -- see dashboard/vendors.py's
--- own module docstring and that task's final write-up.
+-- Dashboard-managed registry of LLM provider/vendor configurations an
+-- operator can add through the config UI. NOT YET read by orchestrator or
+-- agents: a row here registers a vendor in the durable store only (see
+-- dashboard/vendors.py's module docstring).
 --
 -- provider_type is constrained to the exact three values
 -- api/evidence_report.schema.json's LlmProvider enum allows (local|
@@ -407,27 +379,21 @@ ON CONFLICT (target_id) DO NOTHING;
 -- constructor parameter exists for precisely this). vendor_label is the
 -- free-form, human-facing identifier (e.g. "groq", "nvidia_nim",
 -- "openai-prod") that actually lets an operator tell several
--- same-provider_type entries apart -- the column that makes "add more API
--- keys or vendors" mean something beyond the three base provider types.
+-- same-provider_type entries apart.
 --
--- base_url NULLABILITY -- A DELIBERATE, DOCUMENTED CHOICE (this column's
--- own originating brief asked for exactly this reasoning, because its own
--- two descriptions of the rule disagreed with each other): base_url is
--- nullable for EVERY provider_type, including openai/anthropic, not only
--- local. NULL means "use that provider SDK's own real default endpoint"
--- (agents/llm_client.py's DEFAULT_OPENAI_BASE_URL / DEFAULT_ANTHROPIC_BASE_URL
--- constants, resolved at the point of use, never by this schema); a
--- non-null value overrides it, which a Groq/NVIDIA-NIM-style entry MUST
--- set (otherwise its key would be sent to the real OpenAI/Anthropic
--- endpoint and fail). No CHECK constraint here enforces "base_url
--- required unless this is really OpenAI/Anthropic proper": nothing in
--- this row -- not provider_type, and not vendor_label, which is
--- explicitly free-form/human-facing rather than a machine discriminator
--- -- can tell "a plain openai entry intentionally using OpenAI's own
--- endpoint" apart from "an openai-shaped entry that forgot to set
--- base_url for a non-OpenAI host". A CHECK constraint trying to enforce
--- that distinction would have no column to test it against, so it was
--- not built as something that cannot actually be correct.
+-- base_url NULLABILITY: base_url is nullable for EVERY provider_type,
+-- including openai/anthropic, not only local. NULL means "use that provider
+-- SDK's own real default endpoint" (agents/llm_client.py's
+-- DEFAULT_OPENAI_BASE_URL / DEFAULT_ANTHROPIC_BASE_URL constants, resolved at
+-- the point of use, never by this schema); a non-null value overrides it,
+-- which a Groq/NVIDIA-NIM-style entry MUST set (otherwise its key would be
+-- sent to the real OpenAI/Anthropic endpoint and fail). No CHECK constraint
+-- here enforces "base_url required unless this is really OpenAI/Anthropic
+-- proper": nothing in this row -- not provider_type, and not vendor_label,
+-- which is explicitly free-form/human-facing rather than a machine
+-- discriminator -- can tell "a plain openai entry intentionally using OpenAI's
+-- own endpoint" apart from "an openai-shaped entry that forgot to set base_url
+-- for a non-OpenAI host".
 --
 -- api_key_source models three mutually exclusive ways a vendor's key is
 -- obtained, matching this project's existing BYOK convention
@@ -456,12 +422,9 @@ ON CONFLICT (target_id) DO NOTHING;
 -- other id in this schema already uses.
 --
 -- vendor_label's uniqueness is an inline table CONSTRAINT, not a separate
--- CREATE UNIQUE INDEX statement -- verified (not assumed) that a raw-SQL
--- parse of a table-level UNIQUE constraint produces a plain `Constraint`
--- node inside this CREATE TABLE's own column list, never a top-level
--- IndexStmt, so it cannot collide with db/tests/test_repository.py's
--- existing assertion that the only UNIQUE IndexStmts in this whole file
--- are human_reviews' own two partial indexes.
+-- CREATE UNIQUE INDEX statement, because db/tests/test_repository.py asserts
+-- that the only UNIQUE index statements in this file are human_reviews' two
+-- partial indexes.
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS llm_vendors (
     id                  uuid PRIMARY KEY,
@@ -526,9 +489,7 @@ CREATE TABLE IF NOT EXISTS llm_vendors (
 );
 
 -- pool_group: a free-form tag letting several vendor entries later be
--- grouped as a rotation pool -- not consumed by anything yet (that task's
--- own brief), just a column + a cheap partial index the data model needs
--- to support it when something eventually does.
+-- grouped as a rotation pool. Not consumed by anything yet.
 CREATE INDEX IF NOT EXISTS llm_vendors_pool_group_idx
     ON llm_vendors (pool_group) WHERE pool_group IS NOT NULL;
 CREATE INDEX IF NOT EXISTS llm_vendors_enabled_idx

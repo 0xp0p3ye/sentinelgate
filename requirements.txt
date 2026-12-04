@@ -1,20 +1,13 @@
-# requirements.txt -- repo-root dependencies for cli.py (the `sentinelgate` CLI). No top-level
-# requirements.txt previously existed in this repo -- checked before creating this one, per this
-# task's own brief; every other package (guardrails/, agents/, rag/, dashboard/, db/, verifier/,
-# api/, orchestrator/) has its OWN requirements.txt fragment, each noting "fold into a
-# project-wide requirements file later." cli.py lives at the repo root, not inside any one
-# package, and genuinely needs a home for its own direct dependencies -- this is that home.
+# Repo-root dependencies for cli.py (the `sentinelgate` CLI). Every other package has its own
+# requirements.txt.
 #
-# cli.py's own argument parsing uses argparse (stdlib -- no dependency needed for that).
-#
-# To run the full test suite across every package, install every *_requirements.txt fragment,
+# To run the full test suite across every package, install every requirements.txt fragment,
 # not just this file:
 #   pip install -r requirements.txt -r api/requirements.txt -r orchestrator/requirements.txt \
 #     -r guardrails/requirements.txt -r agents/requirements.txt -r rag/requirements.txt \
 #     -r db/requirements.txt -r dashboard/requirements.txt -r verifier/requirements.txt
 #
-# Versions pinned to what was actually installed and tested against in this environment
-# (2026-10-31) -- kept identical to api/requirements.txt's own pins for the packages both files
+# Versions are kept identical to api/requirements.txt's own pins for the packages both files
 # list, since cli.py starts api/main.py's own FastAPI app in-process (see cli.py's module
 # docstring for why in-process, not a subprocess).
 

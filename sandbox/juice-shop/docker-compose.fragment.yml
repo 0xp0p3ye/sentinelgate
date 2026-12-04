@@ -89,10 +89,7 @@ services:
       # restart, not pre-seeded.
     environment:
       NODE_ENV: unsafe
-    # RESOLVED 2026-10-31 (was `environment: {}`, with a comment claiming
-    # this image needs no env vars for the attack classes in scope — that
-    # claim was wrong, found and live-verified by a later evaluation task,
-    # not assumed): Juice Shop's config system (node-config) selects
+    # Required for the XSS challenges in scope: Juice Shop's config system (node-config) selects
     # config/<NODE_ENV>.yml as an overlay on config/default.yml.
     # challenges.safetyMode defaults to 'auto', which resolves to
     # "disabled" for any challenge tagged `disabledEnv: [Docker, ...]"

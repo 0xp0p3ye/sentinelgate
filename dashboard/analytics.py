@@ -1,20 +1,14 @@
 """dashboard/analytics.py -- read-only aggregate queries for the dashboard's
 realtime analytics page (GET /analytics/summary, GET /analytics/timeseries),
-plus the change-detection poll this task's GET /analytics/stream SSE
-endpoint uses.
+plus the change-detection poll behind the GET /analytics/stream SSE endpoint.
 
-Deliberately NOT added to db/repository.py -- same reasoning
-dashboard/queries.py's own module docstring already gives for itself: this
-task owns dashboard/ and db/schema.sql (additively), not db/repository.py's
-own code, and every lookup in that file is keyed by (commit_sha|
-image_digest) or scan_id already; nothing here needed editing it.
+These queries are dashboard-only, so they live here rather than in
+db/repository.py (same split as dashboard/queries.py).
 
-Ground truth this file was written against: db/schema.sql's real
-scans/findings/evidence_reports/human_reviews column names (read in full
-before writing a single query below, not inferred from a test fixture),
-and api/evidence_report.schema.json's `$defs/BudgetUsage` for the exact
-`budget_usage` property names stored inside evidence_reports.report's
-jsonb (steps_used, tokens_used, wall_clock_seconds_used, spend_usd_used).
+Column names follow db/schema.sql; the `budget_usage` property names stored
+inside evidence_reports.report's jsonb (steps_used, tokens_used,
+wall_clock_seconds_used, spend_usd_used) follow
+api/evidence_report.schema.json's `$defs/BudgetUsage`.
 
 Run: python3 -m pytest dashboard/tests/test_analytics.py -v
 """
@@ -66,7 +60,7 @@ def _isoformat_utc(value: datetime) -> str:
 
 
 async def summary(conn: psycopg.AsyncConnection) -> dict[str, Any]:
-    """One snapshot covering every aggregate this task's brief asked for:
+    """One snapshot of every aggregate the analytics page shows:
     total scan count; gate_verdict distribution (counts + rates); verdict
     distribution per vuln_class; average confidence per vuln_class;
     average budget_usage fields per scan; time-to-verdict distribution;
@@ -190,7 +184,6 @@ async def timeseries(
 ) -> dict[str, Any]:
     """Verdict-count trend, bucketed by calendar day or week (UTC).
 
-    BUCKET SIZE IS THIS TASK'S OWN CALL, STATED PLAINLY PER ITS OWN BRIEF:
     "day" is the default (and the only one dashboard/api.py's endpoint
     defaults to) -- a CI-gating tool's natural cadence is "per day of
     commits", not per-hour/per-minute. "week" is offered as the one

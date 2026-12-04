@@ -1,12 +1,10 @@
 # api/requirements.txt -- dependencies for api/main.py (the per-scan orchestrator API) and its
-# tests. No requirements.txt previously existed under api/ -- checked before creating this one,
-# per this task's own brief.
+# tests.
 #
 # This is a fragment, not the whole project's requirements -- install it on its own
 # (`pip install -r api/requirements.txt`) if you only need this package, or fold it into a
 # project-wide requirements file (see the repo-root requirements.txt, which this file's own
-# pins are kept identical to for fastapi/uvicorn/httpx/pyyaml/jsonschema). Versions pinned to
-# what was actually installed and tested against in this environment (2026-10-31).
+# pins are kept identical to for fastapi/uvicorn/httpx/pyyaml/jsonschema).
 
 fastapi==0.111.1
 uvicorn==0.30.1

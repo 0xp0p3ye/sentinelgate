@@ -2,22 +2,20 @@
 
 Plain Python data + pure functions, no network calls except the one
 clearly-isolated helper that makes one (``scorer.fetch_challenges``).
-Built as this project's real evaluation harness against the owner-set
-success criterion ("detect at least 90% of OWASP Juice Shop's own
+Built as this project's evaluation harness against the success
+criterion ("detect at least 90% of OWASP Juice Shop's own
 SQLi/XSS/upload-traversal-tagged challenges, checked via Juice Shop's
 own challenge-tracking API") -- not a one-off script.
 
-See ``scorer``'s own module docstring for the full write-up: what was
-built, what was verified empirically against the real, running
-pinned-version container and the real upstream source at the same tag,
-and every honest gap found along the way.
+See ``scorer``'s own module docstring for the challenge mapping, what was
+verified against the pinned container, and the known gaps.
 
-Quick start for a later ``evaluation/run_benchmark.py``::
+Quick start::
 
     from evaluation.scorer import fetch_challenges, score_run, static_coverage_summary
 
     before = fetch_challenges("http://juice-shop:3000")
-    # ... run the orchestrator/agents (owned by other agents this round) ...
+    # ... run the orchestrator/agents ...
     after = fetch_challenges("http://juice-shop:3000")
     run_result = score_run(before, after)
     print(run_result.as_dict())

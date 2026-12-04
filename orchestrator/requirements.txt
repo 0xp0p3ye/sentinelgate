@@ -3,8 +3,7 @@
 #
 # This is a fragment, not the whole project's requirements -- install it on its own
 # (`pip install -r orchestrator/requirements.txt`) if you only need this package, or fold it
-# into a project-wide requirements file later. Versions pinned to what was actually installed
-# and tested against in this environment (2026-10-31).
+# into a project-wide requirements file.
 
 # The LangGraph StateGraph this package wires every scan around. Same pin as
 # agents/requirements.txt (agents.base.make_langgraph_node's own declared dependency) --

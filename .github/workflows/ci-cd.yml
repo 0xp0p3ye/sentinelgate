@@ -1,73 +1,29 @@
 # Sample CI/CD pipeline demonstrating SentinelGate as a release gate.
 #
-# Runs on GitHub-hosted `ubuntu-latest` -- NOT a self-hosted runner. The owner's own,
-# explicit, later decision (see to-do.md's "QUEUED: real-world validation run" entry) was
-# that the real, separate validation run against owasp-juice-shop uses a GitHub-hosted
-# runner with cloud BYOK LLM keys instead of local Ollama, since a hosted runner has no
-# local Ollama/Metal-GPU stack and no persistent Docker daemon to assume pre-warmed state
-# on. This file is this repo's OWN sample/demo workflow (gating itself), kept consistent
-# with that same shape so it is an honest, copyable example -- it is NOT the
-# not-yet-written owasp-juice-shop workflow itself.
+# Runs on a GitHub-hosted `ubuntu-latest` runner:
+#   - LLM: cloud BYOK (`openai`) through a repo secret, because there is no local Ollama.
+#     `guardrails/default_config.json` must allow cloud opt-in for that provider, or every run exits
+#     2 (422 at `POST /scans`).
+#   - Target config: `.github/sentinelgate.ci.yml`, not the repo-root `sentinelgate.yml` -- see that
+#     file's header comment.
+#   - SentinelGate image: built locally and tagged to match action.yml's `docker run` reference, so
+#     it does not need to be published.
+#   - Compose images are not cached, so every run pulls them from scratch.
+#   - mitmproxy's `/flows` bind mount must exist, owned by uid 1000, before `docker compose up`, or
+#     that container crash-loops with a `PermissionError`.
 #
-# Every step a self-hosted runner could previously take for granted is now either an
-# explicit step below or called out in a comment where it can't be (yet):
-#   - LLM: cloud BYOK (`openai`), wired through a repo secret -- see the "Run SentinelGate"
-#     step's own `env:`/`with:`. Needs this repo's `guardrails/default_config.json` to have
-#     cloud opt-in enabled for `provider=openai` (confirmed live in the built image as of
-#     this workflow's own authoring -- see this task's final report); a workflow copying
-#     this pattern against a DIFFERENT deployment's guardrail policy needs that policy to
-#     actually allow it too, or every real run here still exits 2 (422 at `POST /scans`).
-#   - Target config: `.github/sentinelgate.ci.yml`, NOT the repo-root `sentinelgate.yml` --
-#     the latter is the zero-config **local**-Ollama example; this run's own adaptive LLM
-#     calls are "raw_hostile_content"-tier (confirmed by reading agents/base.py), which
-#     additionally needs `llm.scope`/`raw_content_tradeoff_acknowledged` set on the REQUEST
-#     itself, not just a `--llm-provider` override -- see that file's own header comment.
-#   - SentinelGate image: built fresh, locally, in an explicit step below, and tagged to
-#     match exactly what action.yml's own `docker run` already references
-#     (`ghcr.io/sentinelgate/sentinelgate:latest`) -- Docker uses a matching local image
-#     before ever trying to pull, so this works without that tag being published anywhere
-#     yet (it is not, as of this workflow's own authoring -- action.yml's own comment next
-#     to that line already says so).
-#   - Docker Compose image pulls: NOT cached -- every run on a fresh `ubuntu-latest` VM
-#     pulls qdrant/postgres/redis/mitmproxy's build + the sandbox fragments from scratch.
-#     Slower per run than a self-hosted box with a warm local registry cache, correct either
-#     way; not worked around here.
-#   - mitmproxy's `/flows` bind mount (docker-compose.yml's own `mitmproxy` service comment,
-#     a recent change in this same repo): the host directory must exist, owned by uid 1000,
-#     BEFORE `docker compose up`, or the addon's own `PermissionError` crash-loops that
-#     container -- made an explicit step below instead of assuming it already exists from a
-#     previous run on the same box.
+# Known limitations:
+#   - The "Run SentinelGate" step does not set action.yml's `flows-root` input, so the containerized
+#     scan cannot read the mitmproxy flow log and most findings that are not confirmed exploits land
+#     as `inconclusive`/`telemetry_failure`.
+#   - RAG grounding embeds through `http://localhost:11434` (Ollama) regardless of `llm.provider`, so
+#     scans here run without RAG grounding.
+#   - Juice Shop is intentionally vulnerable, so this job is expected to end `block` or
+#     `inconclusive`, i.e. red by design. Do not add `continue-on-error`: it would defeat the gate.
 #
-# Known, pre-existing, out-of-scope gaps this workflow does NOT paper over (flagged, not
-# fixed here -- see this task's final report for the full detail on each):
-#   - action.yml's own `docker run` forwards exactly ONE named env var (`llm-api-key-env`'s
-#     target) into the SentinelGate container -- it has no mechanism to also forward
-#     `SENTINELGATE_FLOWS_ROOT` (set below, for host-side `docker compose`/mitmproxy
-#     correctness only). So the containerized SentinelGate run here can never read the
-#     mitmproxy flow log either way, and most non-exploit-confirmed findings land as
-#     `inconclusive`/`telemetry_failure`, not a silent pass.
-#   - RAG grounding's embedding call is hardcoded to `http://localhost:11434` (Ollama),
-#     independent of `llm.provider` -- unreachable on this runner, so every scan here runs
-#     with RAG grounding degraded to none (agents/grounding.py's own documented, non-fatal
-#     degrade path; confirmed live against this exact image -- see final report).
-#   - Juice Shop is INTENTIONALLY vulnerable, and the two gaps above both push real findings
-#     toward "inconclusive" rather than a confident "pass" or "block". A real run of this
-#     workflow is therefore expected to end `block` or `inconclusive` -- i.e. this job is
-#     red BY DESIGN, not a bug in this file -- and, per action.yml's own fail-closed
-#     contract, that correctly fails this job's "Run SentinelGate" step. No
-#     `continue-on-error` here: silencing that would defeat the one thing a security gate
-#     is for.
-#
-# Fork PRs never receive repository secrets by default under plain `pull_request` (not
-# `pull_request_target`, which this file deliberately still doesn't use) -- so the self-
-# hosted version's old warning about a self-hosted runner executing arbitrary fork code
-# against your own infra does not apply to a GitHub-hosted runner the same way (no
-# persistent infra of yours to execute arbitrary code ON); what DOES still apply is that a
-# fork PR run here will have no `SENTINELGATE_OPENAI_API_KEY`. This workflow fails CLOSED on
-# that (an early, cheap `exit 1` right after checkout -- see "Require a BYOK secret" below),
-# not skips-and-goes-green: action.yml's own contract is "only exit 0 passes," and a gate
-# that quietly shows green on a fork PR because it never actually scanned anything would be
-# exactly the fail-open behavior that contract exists to prevent.
+# Fork PRs do not receive repository secrets under plain `pull_request`, so they have no
+# `SENTINELGATE_OPENAI_API_KEY`. The workflow fails closed on that ("Require a BYOK secret" below)
+# rather than skipping the scan and showing green.
 
 name: SentinelGate security gate
 
@@ -86,12 +42,8 @@ jobs:
     runs-on: ubuntu-latest
     # 2400s (40min) scan budget (.github/sentinelgate.ci.yml's own `budget.
     # max_wall_clock_seconds`, matching the repo-root sentinelgate.yml's documented default)
-    # + cli.py's own 120s poll-deadline buffer + an UNCACHED image build (~5min, measured
-    # for this exact Dockerfile while building it) + uncached `docker compose up --wait`
-    # image pulls (qdrant/postgres/redis/mitmproxy + both sandbox targets) + teardown. 45min
-    # (the old self-hosted value, which implicitly assumed a warm Docker cache) is too tight
-    # for a cold `ubuntu-latest` VM; rounded generously, not tuned to the minimum that
-    # happens to pass.
+    # + cli.py's own 120s poll-deadline buffer + an uncached image build (~5min) + uncached
+    # `docker compose up --wait` image pulls + teardown, rounded up generously.
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
@@ -115,34 +67,22 @@ jobs:
           fi
 
       - name: Build the SentinelGate image
-        # Explicit now, where a self-hosted runner's own persistent Docker daemon could
-        # previously have had this image already cached/loaded from a prior run. Tagged to
-        # match action.yml's own hardcoded `docker run` reference exactly, so that step finds
-        # this image locally and never needs `ghcr.io/sentinelgate/sentinelgate:latest` to
-        # actually be published -- it still is not, as of this workflow's own authoring (see
-        # action.yml's own comment next to that line).
+        # Tagged to match action.yml's `docker run` reference exactly, so that step finds this image
+        # locally and `ghcr.io/sentinelgate/sentinelgate:latest` does not need to be published.
         run: docker build -t ghcr.io/sentinelgate/sentinelgate:latest .
 
       - name: Prepare mitmproxy flow-log bind mount
-        # docker-compose.yml's own `mitmproxy` service comment (read in full for this task):
-        # the addon's own `/flows` write crashes the whole container (PermissionError,
-        # exit 1) unless this host directory already exists, owned by uid 1000, before
-        # `docker compose up`. A self-hosted box could have this left over from a previous
-        # run; a fresh `ubuntu-latest` VM never does -- made explicit here instead of assumed.
-        # `SENTINELGATE_FLOWS_ROOT` is exported for host-side correctness/parity with that same
-        # file's documented bring-up sequence only -- action.yml's own `docker run` (see this
-        # file's header comment) has no mechanism to forward it into the SentinelGate
-        # container itself, so this does not by itself give the containerized run flow-log
-        # telemetry; flagged, not silently papered over.
+        # The mitmproxy addon crashes its container (PermissionError, exit 1) unless this host
+        # directory exists, owned by uid 1000, before `docker compose up`. `SENTINELGATE_FLOWS_ROOT`
+        # is exported for host-side processes only; it is not forwarded into the SentinelGate
+        # container (see "Known limitations" above).
         run: |
           mkdir -p .sentinelgate/flows
           sudo chown 1000:1000 .sentinelgate/flows
           echo "SENTINELGATE_FLOWS_ROOT=$PWD/.sentinelgate/flows" >> "$GITHUB_ENV"
 
       - name: Bring up sandbox + infra stack
-        # Cold on every run here (see header comment) -- qdrant/postgres/redis/mitmproxy's
-        # own build + both sandbox fragments are pulled/built fresh, not reused from a
-        # warm self-hosted cache.
+        # Images are pulled/built fresh on every run.
         run: docker compose up -d --wait
 
       - name: Run SentinelGate

@@ -86,10 +86,7 @@ class FindingOutcome:
     effective_verdict : the verdict actually used by this evaluation,
                          after step 2's human_review substitution (if
                          any) -- "confirmed_exploitable" |
-                         "not_exploitable" | "inconclusive". Not required
-                         by this task's spec; included because it is
-                         useful for callers/tests and costs nothing to
-                         carry.
+                         "not_exploitable" | "inconclusive". Included for callers and tests.
     """
 
     rule_id: str
@@ -381,8 +378,8 @@ def aggregate_scan_verdict(finding_outcomes: list[FindingOutcome]) -> tuple[str,
     Sec6.1's per-finding OUTCOMES (not over any raw stored
     ``Finding.verdict`` field).
 
-    Precondition (by design, matching this task's given signature, and
-    documented rather than re-checked here): the caller has already
+    Precondition (by design, documented rather than
+    re-checked here): the caller has already
     ensured there is exactly one ``FindingOutcome`` per
     ``vuln_classes_requested``/required agent -- including a synthesized
     R9 outcome for any agent that breached its budget, errored, or was

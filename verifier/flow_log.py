@@ -1,6 +1,6 @@
 """verifier/flow_log.py -- parse the mitmproxy flow-log JSONL and prove (or disprove) coverage.
 
-Ground truth this module implements, read in full before writing any of this, not assumed:
+Implements:
   - telemetry/mitmproxy/FLOW_LOG_FORMAT.md       (the exact flow-record field names/shapes,
                                                    the "error overrides policy_decision.allowed"
                                                    delivery rule, the coverage_ref convention)
@@ -27,26 +27,23 @@ baseline payload template it sends (see its own module docstring and ``run()``'s
 ``for template in applicable: ... canary = generate_canary()`` loop) but the resulting
 ``AgentRunResult`` -- specifically its ``http_calls: list[HttpCallRecord]`` field -- does NOT
 carry that per-attempt canary value forward at all (``HttpCallRecord`` has no ``canary``
-field; confirmed by reading ``agents/base.py`` in full, not guessed). So a Verifier running as
-a separate, later process genuinely cannot ask ``AgentRunResult`` "what canary did payload X
-use?" -- that information only ever existed inside ``ExploitAgent.run()``'s own local stack
-frame. This module's answer is to independently RECONSTRUCT the canary from the one place it
-is guaranteed to still exist: the actual bytes mitmproxy recorded crossing the wire (the
-``url``/``request_headers``/the referenced request-body file) -- which is, if anything, a
-*more* Sec0-aligned source than trusting a value threaded back through the agent process
-would have been. ``extract_canary()`` is a best-effort regex search for
-``generate_canary()``'s own default format (``sgcanary-<16 lowercase hex>``); a caller that
-already independently knows the real per-payload canary (e.g. a future orchestrator
-enhancement, or a test) should prefer supplying it directly instead (see
-``verifier.verify.verify_finding``'s ``canaries_by_payload_id`` override) -- this function is
-the fallback, not the only path.
+field). So a Verifier running as a separate, later process genuinely cannot ask ``AgentRunResult``
+"what canary did payload X use?" -- that information only ever existed inside
+``ExploitAgent.run()``'s own local stack frame. This module's answer is to independently
+RECONSTRUCT the canary from the one place it is guaranteed to still exist: the actual bytes
+mitmproxy recorded crossing the wire (the ``url``/``request_headers``/the referenced request-body
+file) -- which is, if anything, a *more* Sec0-aligned source than trusting a value threaded back
+through the agent process would have been. ``extract_canary()`` is a best-effort regex search for
+``generate_canary()``'s own default format (``sgcanary-<16 lowercase hex>``); a caller that already
+independently knows the real per-payload canary (e.g. a future orchestrator enhancement, or a test)
+should prefer supplying it directly instead (see ``verifier.verify.verify_finding``'s
+``canaries_by_payload_id`` override) -- this function is the fallback, not the only path.
 
 What has been verified, and how: every function below is pure (no file I/O except
 ``load_flow_log``/``read_body_text``, both of which only ever read, never write, and both
 degrade to an empty/``None`` result rather than raising on a missing/malformed file) and is
 exercised in ``verifier/tests/test_flow_log.py`` against hand-constructed JSONL fixtures that
-match this doc's documented shape field-for-field -- no real mitmproxy container was
-available to generate a live flow log in this environment.
+match this doc's documented shape field-for-field, not against a live flow log.
 """
 from __future__ import annotations
 

@@ -1,10 +1,8 @@
 """dashboard/vendor_test.py -- one-shot, cheap connection test for a stored
 llm_vendors row (POST /config/vendors/{id}/test).
 
-A LIBRARY module, not a test module, despite its filename -- its public
-function, `test_vendor_connection`, is exactly what this task's own brief
-names it; see /conftest.py at the repo root for why pytest is told not to
-collect this file by its name alone.
+A LIBRARY module, not a test module, despite its filename -- see
+conftest.py at the repo root for why pytest is told not to collect it.
 
 Resolves a vendor's real key value (decrypted, or read from the
 referenced env var) ONLY inside this module's own call chain, and ONLY for
@@ -14,20 +12,17 @@ dashboard/vendors.py's module docstring for the companion half of this
 same guarantee (never *stored* or *logged* on the write path); this
 module is the read/USE side of it.
 
-SIBLING-INTERFACE MISMATCHES FOUND AGAINST THE REAL agents/llm_client.py
-(not guessed, not trusted from a summary -- see this task's final
-write-up):
-  * That module exposes only `LlmClient.chat(messages, tools)` -- there is
-    no models-list method on OpenAIChatClient/AnthropicChatClient, even
-    though "a models-list call" is one of this task's own two suggested
-    cheap-test shapes. A real models-list HTTP call would need to be made
-    directly via httpx, bypassing those classes entirely, which this
-    module avoids doing for openai/anthropic specifically so it keeps
-    reusing this project's own existing BYOK request-construction code
-    (headers, base_url handling) rather than a second, parallel copy of
-    it. local's Ollama check below DOES bypass OllamaChatClient, because
-    that class also has no models-list method and `/api/tags` is a plain,
-    unauthenticated GET with no chat-shaped request to reuse at all.
+Constraints imposed by agents/llm_client.py:
+  * That module exposes only `LlmClient.chat(messages, tools)` -- there is no
+    models-list method on OpenAIChatClient/AnthropicChatClient. A real
+    models-list HTTP call would need to be made directly via httpx, bypassing
+    those classes entirely, which this module avoids doing for openai/anthropic
+    specifically so it keeps reusing this project's own existing BYOK
+    request-construction code (headers, base_url handling) rather than a
+    second, parallel copy of it. local's Ollama check below DOES bypass
+    OllamaChatClient, because that class also has no models-list method and
+    `/api/tags` is a plain, unauthenticated GET with no chat-shaped request to
+    reuse at all.
   * OpenAIChatClient.chat() has no max_tokens knob at all (unlike
     AnthropicChatClient, whose constructor takes one) -- its payload is
     always exactly `{"model", "messages", "tools"}`. This module cannot

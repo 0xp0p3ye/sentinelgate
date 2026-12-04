@@ -4,8 +4,7 @@
 #
 # This is a fragment, not the whole project's requirements -- install it on its own
 # (`pip install -r agents/requirements.txt`) if you only need this package, or fold it into a
-# project-wide requirements file later. Versions pinned to what was actually installed and tested
-# against in this environment (2026-10-31).
+# project-wide requirements file. Versions are pinned to a tested set.
 
 # HTTP client for both (a) this agent's own proxied calls to the sandbox targets (always routed
 # through the mitmproxy egress bridge, never direct -- see agents/base.py's DEFAULT_PROXY_URL)
@@ -35,9 +34,7 @@ langgraph==1.2.9
 # talks to all three providers (Ollama native API, OpenAI chat/completions, Anthropic Messages)
 # directly over plain HTTP via httpx instead of any provider SDK -- the same convention
 # rag/ingest.py and rag/retrieve.py already use for calling Ollama (plain `requests` calls against
-# its REST API, not the `ollama` package), kept consistent here. This also avoids a hard
-# dependency on a package not already installed/available in this environment at build time (the
-# `ollama` PyPI package was not present here -- see this task's final response).
+# its REST API, not the `ollama` package).
 
 # -- test-only dependencies below; not needed to import/use this package itself, only to run
 # agents/tests/.

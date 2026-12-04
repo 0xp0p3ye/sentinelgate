@@ -1,18 +1,17 @@
 """Command-injection / RCE payload templates for DVWA and Juice Shop.
 
 DVWA (primary target for this class -- OS command injection, CWE-78):
-``POST /vulnerabilities/exec/`` shells out to the real ``ping`` binary via
-the ``ip`` form field, with no sanitization at all at low security. Per
+``POST /vulnerabilities/exec/`` shells out to the real ``ping`` binary via the ``ip``
+form field, with no sanitization at all at low security. Per
 sandbox/dvwa/docker-compose.fragment.yml's ``ping_group_range`` comment,
 unprivileged ``ping`` is made to work via the
-``net.ipv4.ping_group_range: "0 2147483647"`` sysctl (NOT a capability --
-an earlier draft of that fragment incorrectly reached for ``NET_RAW``,
-which was corrected). ``dvwa_rce_baseline_ping_control`` below is exactly
-the positive control that fragment's own comment calls for: confirm ping
-itself still works, with NO injected content at all, before trusting any
-of the actual injection templates' results -- a failed injection payload
-is ambiguous between "not vulnerable" and "ping itself is broken" unless
-this baseline is also known to pass.
+``net.ipv4.ping_group_range: "0 2147483647"`` sysctl (NOT a capability).
+``dvwa_rce_baseline_ping_control``
+below is exactly the positive control that fragment's own comment calls for:
+confirm ping itself still works, with NO injected content at all, before
+trusting any of the actual injection templates' results -- a failed injection
+payload is ambiguous between "not vulnerable" and "ping itself is broken"
+unless this baseline is also known to pass.
 
 Every injection template writes its canary to a file under
 ``/var/www/html/hackable/uploads`` -- the exact path the
@@ -23,9 +22,7 @@ than assuming a new mount. This also means every one of these templates'
 ``filesystem_write`` evidence is read back exactly the way
 sandbox/README.md already describes for the upload_traversal class.
 
-CONFIRMED CONSTRAINT: php:8-apache (DVWA's base image) does NOT ship curl
-or wget (confirmed directly in sandbox/dvwa/docker-compose.fragment.yml's
-own healthcheck comment: "does NOT ship curl or wget by default"). The
+CONSTRAINT: php:8-apache (DVWA's base image) does NOT ship curl or wget. The
 out-of-band-callback template below therefore uses ``php -r
 "@file_get_contents(...)"`` instead -- the exact same mechanism that
 fragment's own healthcheck already relies on, so it is known-present
@@ -36,9 +33,7 @@ service: ``internal: true`` sandbox networks have no route to the real
 internet (sandbox/ISOLATION.md Sec3), so a genuine out-of-band callback
 needs a listener container reachable on the *same* internal network as
 the target -- analogous to how mitmproxy is already dual-homed onto it.
-Whoever builds that listener (or decides to repoint this at mitmproxy's
-own address, if its inbound-catch-all behavior supports it) should update
-this one constant; a DNS-based exfil channel was deliberately NOT used
+If such a listener is added, update this one constant. A DNS-based exfil channel was deliberately NOT used
 here, since ISOLATION.md's own egress-leak probe treats unexpected DNS
 resolution from an internal network as a leak to flag, not a mechanism to
 rely on.
@@ -58,17 +53,16 @@ templates below use pure Node built-in APIs reached via the escape
 (``fs.writeFileSync``, ``http.get``) rather than ``child_process``, for
 exactly the no-shell reason above.
 
-HIGHEST-UNCERTAINTY TEMPLATES IN THIS LIBRARY: both Juice Shop templates.
-The ``this.constructor.constructor('return process')()`` Function-
-constructor sandbox-escape idiom is extremely well-documented across
-public vm/vm2/safe-eval escape write-ups and CTF solutions, but (a) the
-exact endpoint/field name (``POST /b2b/v2/orders``, ``orderLinesData``)
-and (b) whether this exact escape gadget still works against whatever
-vm2/safe-eval version the pinned v20.3.0 image ships (vm2 has patched
-several sandbox-escape CVEs over time) were NOT independently
-re-verified against a live container in this session. Confirm both at
-Phase 1 bring-up before relying on these two templates; classify a clean
-failure of both as "needs investigation", not as "Juice Shop has no RCE".
+HIGHEST-UNCERTAINTY TEMPLATES IN THIS LIBRARY: both Juice Shop templates. The
+``this.constructor.constructor('return process')()`` Function-constructor
+sandbox-escape idiom is extremely well-documented across public
+vm/vm2/safe-eval escape write-ups and CTF solutions, but (a) the exact
+endpoint/field name (``POST /b2b/v2/orders``, ``orderLinesData``) and (b)
+whether this exact escape gadget still works against whatever vm2/safe-eval
+version the pinned v20.3.0 image ships (vm2 has patched several sandbox-escape
+CVEs over time) have NOT been verified against a live container. Confirm both
+before relying on these two templates; classify a clean failure of both as
+"needs investigation", not as "Juice Shop has no RCE".
 """
 
 from ._shared import (

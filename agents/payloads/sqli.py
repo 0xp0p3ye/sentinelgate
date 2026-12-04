@@ -14,23 +14,19 @@ error-based -- realistic for each app's actual backend:
   syntax-error message that Juice Shop's own error handler is documented to
   leak (CWE-209), rather than inventing a MySQL-only trick that would not
   work against SQLite.
-- DVWA (MySQL/MariaDB, confirmed in sandbox/README.md Sec3): both the
-  dedicated ``sqli`` and ``sqli_blind`` modules take a raw ``id`` parameter.
-  Low security applies no filtering at all. All DVWA payloads below assume
-  low security is the currently-pinned level -- per sandbox/dvwa/docker-compose.fragment.yml
-  and sandbox/README.md Sec4, the mitmproxy adapter (a separate, not-yet-built
-  component) is responsible for pinning the ``security`` cookie on every
-  request; nothing in this module sets that cookie itself.
+- DVWA (MySQL/MariaDB, confirmed in sandbox/README.md Sec3): both the dedicated
+  ``sqli`` and ``sqli_blind`` modules take a raw ``id`` parameter. Low security
+  applies no filtering at all. All DVWA payloads below assume low security is
+  the currently-pinned level -- per sandbox/dvwa/docker-compose.fragment.yml
+  and sandbox/README.md Sec4, the mitmproxy addon is responsible for pinning
+  the ``security`` cookie on every request; nothing in this module sets that
+  cookie itself.
 
-ASSUMPTION FLAGGED FOR LIVE VERIFICATION: the UNION template against Juice
-Shop's product search assumes the ``Products`` table has 9 columns (a count
-repeated across multiple public Juice Shop v14-v17 write-ups: id, name,
-description, price, deluxePrice, image, createdAt, updatedAt, deletedAt).
-This was NOT re-confirmed against the pinned v20.3.0 image in this session
-(no live container was started). If the schema has drifted, the agent
-runtime should fall back to column-count probing
-(``')) UNION SELECT NULL,NULL,...--`` incrementing count until no error)
-before trusting this exact template.
+The UNION templates against Juice Shop's product search use 10 columns,
+matching the ``Products`` table in the pinned v20.3.0 image (id, name,
+description, price, deluxePrice, image, alternateImages, createdAt, updatedAt,
+deletedAt). Any other count makes the endpoint return HTTP 500, which the
+error-based template relies on. Re-check the count when the image is upgraded.
 """
 
 from ._shared import (
@@ -268,42 +264,12 @@ PAYLOADS: list[PayloadTemplate] = [
         notes="Depends on PHP/mysqli error display being on, which is DVWA's documented low-security default.",
     ),
     # ------------------------------------------------------------------
-    # Juice Shop -- challenge-mapped additions (2026-10-31)
+    # Juice Shop -- challenge-mapped templates
     #
-    # The four templates below were added while building
-    # evaluation/scorer.py's real Juice-Shop-challenge-to-template
-    # mapping (see that module's docstring for the full write-up). Every
-    # one of them was LIVE-CONFIRMED in this session, not just asserted:
-    # sent once by hand via the sandbox's documented ephemeral-probe-
-    # container pattern (sandbox/README.md Sec6) against the real,
-    # running bkimminich/juice-shop:v20.3.0 container pinned by
-    # sandbox/juice-shop/docker-compose.fragment.yml, with
-    # GET /api/Challenges polled immediately before and after -- each
-    # named challenge's own `solved` flag flipped False -> True both
-    # times, in this exact session.
-    #
-    # CORRECTION TO THIS MODULE'S OWN DOCSTRING ABOVE, FLAGGED NOT
-    # SILENTLY FIXED (the two pre-existing
-    # juiceshop_search_union_canary_sqlite_master and
-    # juiceshop_search_error_based_union_column_mismatch templates above
-    # are untouched): the "Products table has 9 columns" assumption
-    # flagged there as unconfirmed is CONFIRMED WRONG against the live
-    # pinned v20.3.0 image. The real, live-verified count is 10 (id,
-    # name, description, price, deluxePrice, image, alternateImages,
-    # createdAt, updatedAt, deletedAt) -- confirmed two independent ways
-    # in this session: (a) directly from models/product.ts in the real
-    # juice-shop/juice-shop source at tag v20.3.0 (7 declared attributes
-    # + Sequelize's default timestamps + `paranoid: true`'s deletedAt),
-    # and (b) empirically, from a plain GET /api/Products/1's own JSON
-    # key count on the live container. A 9-column UNION against the
-    # live /rest/products/search endpoint does not silently degrade --
-    # it always throws `SQLITE_ERROR: SELECTs to the left and right of
-    # UNION do not have the same number of result columns` and returns
-    # HTTP 500 (reproduced repeatedly in this session), so neither
-    # pre-existing UNION template above can currently succeed against
-    # this pinned image at all. Both new UNION templates below use the
-    # corrected 10-column count and were confirmed to return HTTP 200
-    # with the injected row(s) actually reflected.
+    # Each template below solves a named Juice Shop challenge, verified
+    # against the pinned bkimminich/juice-shop:v20.3.0 image via
+    # GET /api/Challenges. See evaluation/scorer.py for the
+    # challenge-to-template mapping.
     PayloadTemplate(
         name="juiceshop_login_bender_comment_truncation",
         vuln_class="sqli",

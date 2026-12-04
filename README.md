@@ -1,108 +1,180 @@
 # SentinelGate
 
-An autonomous, LLM-driven web-application security scanner with an independent telemetry-based
-Verifier (never trusts an agent's own self-report as proof of exploitation -- see
-`guardrails/POLICY.md`) and a human-in-the-loop review gate for inconclusive/low-confidence
-findings.
+SentinelGate is a security gate for CI pipelines. AI agents attack a running copy of your web app in a sandbox, and a separate verifier decides from recorded network traffic whether each attack really worked. The build passes only if the scan proves clean.
 
-This file documents how to actually bring the local dev stack up. For the scan-request contract,
-see `docs/api-contract.md`; for the sandbox targets' isolation design, see
-`sandbox/ISOLATION.md` and `sandbox/README.md`; for the mitmproxy flow-log format a Verifier
-reads, see `telemetry/mitmproxy/FLOW_LOG_FORMAT.md`.
+![Findings for a scan of OWASP Juice Shop](docs/images/findings.png)
 
-## Running the full stack
+## Features
 
-Per `docker-compose.yml`'s own header comment, that file covers infrastructure services only
-(sandbox targets, the mitmproxy egress bridge, Qdrant, Postgres, Redis). The orchestrator/API/CLI
-(`uvicorn api.main:app`, or `python3 cli.py scan ...`) runs **natively on the host**, not in
-Compose -- it needs native Ollama for Metal/GPU acceleration, and iterating on it is far easier
-without a rebuild-the-image loop.
+- **Tests for** SQL injection, cross-site scripting (XSS), and file upload / path traversal. Remote code execution (RCE) is experimental, see [Limitations](#limitations).
+- **Evidence, not opinions:** an agent's own claim never counts as proof.
+- **Fails closed:** errors, timeouts and unclear results block the build.
+- **Sandboxed:** targets have no internet access, and all attack traffic goes through an allowlisting proxy.
+- **Local or cloud AI:** use Ollama on your machine, or your own API keys.
+- **Dashboard:** scan history, evidence, agent transcripts, human review and analytics.
 
-1. Bring up every container this host-native process needs to reach, naming each explicitly --
-   `docker compose up -d <services>` only starts the services actually named (plus their own
-   `depends_on`, e.g. `dvwa` pulls up `dvwa-db`); it does not start every service `include:`
-   pulled into the project:
+## How it works
 
-   ```
-   docker compose up -d qdrant postgres redis mitmproxy juice-shop dvwa
-   ```
+```mermaid
+flowchart LR
+    CLI[CLI / CI job] --> Agents[AI agents]
+    Agents --> Proxy[mitmproxy]
+    Proxy --> Target[Sandboxed app]
+    Proxy -- recorded traffic --> Verifier
+    Verifier --> Verdict{pass / block / inconclusive}
+    Verdict --> Dashboard
+```
 
-   Omit `postgres`/`redis`, or `juice-shop`/`dvwa`, for a narrower bring-up if a particular task
-   at hand doesn't need them (e.g. a schema migration only needs `postgres`; a telemetry-only
-   check only needs `mitmproxy` + one sandbox target).
+## Requirements
 
-2. **Export `SENTINELGATE_FLOWS_ROOT` before starting the host-native orchestrator.** This is the
-   one env var that ties the two halves of this project's telemetry story together:
+| Tool | Version |
+| --- | --- |
+| [Docker](https://docs.docker.com/get-docker/) with Compose | running |
+| [Python](https://www.python.org/downloads/) | 3.11 |
+| [Node.js](https://nodejs.org/) | 20.9 or newer |
 
-   - `docker-compose.yml`'s `mitmproxy` service bind-mounts a **host** directory,
-     `./.sentinelgate/flows` (relative to this repo's root -- gitignored; real captured HTTP
-     traffic from the sandbox targets, not something to commit), at the container's `/flows`.
-     `telemetry/mitmproxy/addons/sentinelgate_policy.py` writes every flow-log JSONL record and
-     captured request/response body under that exact in-container path (confirmed: the
-     Dockerfile's `ENV SENTINELGATE_FLOW_LOG_DIR=/flows` matches the mount target; see
-     `tests/integration/test_docker_compose_flows_mount.py`, which fails if either side of that
-     equality ever drifts).
-   - `api/main.py` reads `SENTINELGATE_FLOWS_ROOT` **raw**, with no relative-path resolution of
-     its own, and passes it straight through to `orchestrator.graph.run_scan(flows_root=...)`.
-     Without it set, every scan's non-confirmed findings degrade to
-     `inconclusive_reason=telemetry_failure` -- not because mitmproxy failed to log anything, but
-     because nothing told the orchestrator where to look.
+Works on macOS and Linux. On Linux, also run this once so the proxy can write its logs:
 
-   Run this from the repo root, in the same shell that starts the orchestrator (`uvicorn`,
-   `cli.py`, or anything else that imports `api.main`):
+```bash
+mkdir -p .sentinelgate/flows && sudo chown 1000:1000 .sentinelgate/flows
+```
 
-   ```
-   export SENTINELGATE_FLOWS_ROOT="$(pwd)/.sentinelgate/flows"
-   ```
+## Installation
 
-   An absolute path, not a relative one -- `api/main.py` does not resolve it against this repo's
-   root for you, only against whatever the orchestrator process's own cwd happens to be at
-   startup.
+```bash
+git clone https://github.com/0xp0p3ye/sentinelgate.git
+cd sentinelgate
+./start.sh
+```
 
-3. On Linux (not macOS/Docker Desktop -- see `docker-compose.yml`'s own comment on the
-   `mitmproxy` service's `volumes:` entry for why this differs by platform), create the
-   bind-mount source directory AND hand it to uid 1000 before the first `docker compose up`.
-   A plain `mkdir -p` alone is not enough on Linux -- Docker auto-creates a missing bind-mount
-   source as `root:root` mode `0755`, and `0755` only grants "other" (which uid 1000 is, inside
-   this container) read+execute, not write; a `mkdir -p` run by some other non-root host user
-   has the identical problem, just with that user's uid in place of root's:
+The first run takes a few minutes. It creates a Python environment in `.venv`, installs everything, and starts the database and dashboard.
 
-   ```
-   mkdir -p .sentinelgate/flows && sudo chown 1000:1000 .sentinelgate/flows
-   ```
+Open **http://localhost:3000**. The Config page asks for an admin token, which you can print with:
 
-   No `sudo` available (a locked-down CI runner)? `chmod 777 .sentinelgate/flows` instead --
-   world-writable, but this directory only ever holds this project's own disposable
-   sandbox-target telemetry (never anything from a real deployment), so that's an acceptable
-   trade for not needing root.
+```bash
+grep ADMIN_TOKEN .sentinelgate/dashboard_secrets.env
+```
 
-   Confirmed live what skipping this step actually does: mitmproxy's addon fails to create
-   `/flows/bodies`, mitmweb logs the real `PermissionError` traceback, and the **whole container
-   exits** (exit code 1) rather than continuing to proxy with no policy addon loaded -- this
-   fails CLOSED (a subsequent proxied request gets connection-refused), not open, but it does
-   mean the proxy is simply down and every scan fails loudly until this step is done. This step
-   was NOT needed on this project's own dev host (Docker Desktop on macOS) in either form --
-   pre-created with plain `mkdir -p`, or left for Docker to auto-create entirely -- but do it
-   anyway on Linux/CI.
+## Run a scan
 
-4. Start the orchestrator natively:
+Both options scan [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/), a deliberately vulnerable app that is started for you.
 
-   ```
-   ollama pull qwen2.5:7b-instruct && ollama pull nomic-embed-text   # one-time
-   uvicorn api.main:app --reload
-   ```
+**With cloud models** (Groq and NVIDIA NIM):
 
-   or, for a one-shot CLI scan against a local target config (`cli.py` imports and runs the same
-   `api.main:app` in-process, so the env var above applies identically to both paths):
+```bash
+cp .env.example .env    # then fill in all four keys
+./start.sh scan
+```
 
-   ```
-   export SENTINELGATE_FLOWS_ROOT="$(pwd)/.sentinelgate/flows"
-   python3 cli.py scan --config sentinelgate.yml
-   ```
+**With a local model** (no keys; needs [Ollama](https://ollama.com/download) running):
 
-### Debugging a sandbox target directly
+```bash
+ollama pull qwen2.5:7b-instruct
+./start.sh scan sentinelgate.yml
+```
 
-Neither `juice-shop` nor `dvwa` publishes a host port (by design -- see `sandbox/ISOLATION.md`).
-See `sandbox/README.md` Sec6 for the supported ways to reach one anyway: an ephemeral probe
-container on the same Docker network, or a local, gitignored `docker-compose.override.yml`. Never
-add a `ports:` mapping to the committed `docker-compose.yml`/fragment files themselves.
+The result appears in the dashboard and in `.sentinelgate/reports/latest.json`. Juice Shop is vulnerable, so expect `block`.
+
+| Exit code | Verdict | Build |
+| --- | --- | --- |
+| 0 | pass | continues |
+| 1 | block: an exploit was confirmed | fails |
+| 2 | inconclusive | fails |
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `./start.sh` | Start the dashboard |
+| `./start.sh scan [config]` | Run a scan |
+| `./start.sh status` | Show what is running |
+| `./start.sh stop` | Stop everything (data is kept) |
+
+## Configuration
+
+Each scan is described by a YAML file. Start from [`sentinelgate.yml`](sentinelgate.yml) (local model) or [`sentinelgate.cloud.yml`](sentinelgate.cloud.yml) (cloud models). All settings are explained in the [integration guide](docs/integrations/README.md#the-config-file-sentinelgateyml).
+
+Only targets on the allowlist can be attacked. **Scan only applications you own or have permission to test.**
+
+## Use it in GitHub Actions
+
+1. In your repository, open **Settings → Secrets and variables → Actions** and add `GROQ_API_1`, `GROQ_API_2`, `GROQ_API_3` and `NVIDIA_NIM_API_KEY`.
+2. Save this as `.github/workflows/sentinelgate.yml` and push:
+
+```yaml
+name: SentinelGate
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 0xp0p3ye/sentinelgate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Let the proxy write its logs
+        run: mkdir -p .sentinelgate/flows && sudo chown 1000:1000 .sentinelgate/flows
+      - name: Scan
+        run: ./start.sh scan
+        env:
+          GROQ_API_1: ${{ secrets.GROQ_API_1 }}
+          GROQ_API_2: ${{ secrets.GROQ_API_2 }}
+          GROQ_API_3: ${{ secrets.GROQ_API_3 }}
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sentinelgate-report
+          path: .sentinelgate/reports/latest.json
+          include-hidden-files: true
+```
+
+This scans the bundled Juice Shop, so the job is **expected to fail** with verdict `block`. That shows the gate works.
+
+Guides for [GitLab CI](docs/integrations/gitlab-ci.md), [Jenkins](docs/integrations/jenkins.md), [Argo CD](docs/integrations/argo-cd.md) and [other CI systems](docs/integrations/other-ci.md) use a prebuilt scanner image that is not published yet. Build it yourself with `docker build -t 0xp0p3ye/sentinelgate .`
+
+## Project structure
+
+| Path | Contents |
+| --- | --- |
+| `cli.py`, `api/` | Command line and scan API |
+| `orchestrator/` | Runs the agents and builds the report |
+| `agents/` | Attack agents and payloads |
+| `verifier/` | Decides verdicts from recorded traffic |
+| `guardrails/` | Safety policy, budgets and allowlist |
+| `rag/` | Security knowledge base for the agents |
+| `telemetry/`, `sandbox/` | Proxy and vulnerable test apps |
+| `dashboard/`, `db/` | Dashboard backend, UI and database |
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest
+```
+
+Tests that need a service that isn't running are skipped.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `personal access token is expired` when pulling images | Run `docker logout`, then `docker login` |
+| Port 5434 is already in use | Set `POSTGRES_PORT` in `.env` |
+| Dashboard does not start | Check `.sentinelgate/logs/`. Ports 3000 and 8090 must be free |
+| Scan ends as `inconclusive` | Open the scan's **Agent trace** tab to see why |
+
+## Limitations
+
+- RCE scans always end as inconclusive, because the verifier cannot yet see files written inside the target.
+- Agents cannot log in, so pages behind a login are not tested.
+- Sandboxing is standard Docker isolation, not a virtual machine.
+
+## More documentation
+
+[API contract](docs/api-contract.md) · [Safety policy](guardrails/POLICY.md) · [Sandbox isolation](sandbox/ISOLATION.md) · [Traffic log format](telemetry/mitmproxy/FLOW_LOG_FORMAT.md)

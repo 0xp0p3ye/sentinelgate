@@ -1,11 +1,10 @@
 """db/repository.py -- thin async data-access layer over db/schema.sql.
 
 SentinelGate's durable store for scan state, evidence reports, and
-human_review decisions (docs/api-contract.md Sec3a/Sec5's 2026-10-31
-resolution: the dashboard is the system of record, backed by this schema,
-with one narrow write surface -- POST /reviews -- which should call
-`record_human_review` below). The dashboard and orchestrator (built by
-other agents) import these functions directly.
+human_review decisions (docs/api-contract.md Sec3a/Sec5: the dashboard is
+the system of record, backed by this schema, with one narrow write surface
+-- POST /reviews -- which calls `record_human_review` below). The dashboard
+imports these functions directly.
 
 Deliberately NOT an ORM: every function here is a plain async function
 taking an already-open `psycopg.AsyncConnection` as its first argument and
@@ -82,10 +81,10 @@ _VALID_DECISIONS: tuple[str, ...] = ("confirm_exploitable", "confirm_not_exploit
 # POSTGRES_PASSWORD env vars and their defaults, mirrored exactly. HOST/
 # PORT are this module's own addition (compose doesn't need them -- the
 # orchestrator runs host-native per docker-compose.yml's own header
-# comment, and connects to the published 127.0.0.1:5432 port), so they get
+# comment, and connects to the published 127.0.0.1:5434 port), so they get
 # sensible host-native defaults instead.
 DEFAULT_POSTGRES_HOST = "localhost"
-DEFAULT_POSTGRES_PORT = "5432"
+DEFAULT_POSTGRES_PORT = "5434"
 DEFAULT_POSTGRES_DB = "sentinelgate"
 DEFAULT_POSTGRES_USER = "sentinelgate"
 DEFAULT_POSTGRES_PASSWORD = "sentinelgate-dev-only"  # noqa: S105 -- documented dev-only default, matches docker-compose.yml
@@ -368,9 +367,7 @@ async def create_scan(
     This is the row GET /scans/{scan_id} and a dashboard scan-history list
     read while the scan is still queued/running. The terminal transition
     (status -> completed/failed, gate_verdict, findings) happens later via
-    store_evidence_report, not a separate update call -- no
-    update_scan_status function was requested or built; see this task's
-    final write-up for that scope boundary.
+    store_evidence_report; there is no separate update_scan_status function.
     """
     _require_commit_or_digest(commit_sha, image_digest)
     async with conn.transaction():
@@ -503,7 +500,7 @@ async def get_report_by_commit_or_digest(
     order: `finished_at` comes from the report itself, so it cannot be
     reordered by either race. record_human_review and get_pending_reviews
     use this exact same definition (duplicated as identical SQL, not a
-    shared view, per this module's "thin, explicit, no ORM" brief) --
+    shared view, to keep this module thin and explicit) --
     `Finding.id` is only unique within one scan
     (api/evidence_report.schema.json), so picking a DIFFERENT "latest scan"
     in different functions could let a review bind to a finding_id that

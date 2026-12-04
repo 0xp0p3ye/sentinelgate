@@ -82,7 +82,6 @@ ENV SENTINELGATE_ALLOWLIST_PATH=/config/allowlist.json \
 # `--mount type=tmpfs,destination=/flows,tmpfs-mode=0755` run of this image). Run, on the HOST,
 # before `docker compose up` there:
 #   mkdir -p .sentinelgate/flows && sudo chown 1000:1000 .sentinelgate/flows
-# (README.md's "Running the full stack" section says the same, including the no-`sudo` fallback).
 # This RUN line is harmless but inert against a bind mount either way; it is kept because
 # reverting to a named volume (for a fully-containerized deployment with no host-native reader,
 # say) should not also require
@@ -121,8 +120,7 @@ EXPOSE 8080 8081
 # header comment), not because auth was overlooked.
 #
 # Every flag below was confirmed against `mitmweb --help`/`--options` run
-# directly against the pulled 12.3.1 image, not guessed from memory or
-# older mitmproxy docs/tutorials (mitmproxy's web-UI/flow-dump flags have
+# directly against the 12.3.1 image (mitmproxy's web-UI/flow-dump flags have
 # changed across major versions):
 #   --mode regular            explicit forward-proxy mode, matching
 #                              sandbox/README.md Sec1's explicit design
@@ -132,7 +130,7 @@ EXPOSE 8080 8081
 #   --listen-host/-port       proxy bind address; default listen_host is
 #                              '' (all interfaces) per `--options`, passed
 #                              explicitly anyway to match this image's own
-#                              ExposedPorts (8080/8081) and the brief's ask.
+#                              ExposedPorts (8080/8081).
 #   --web-host/-port          mitmweb's web UI + flow API bind address;
 #                              default web_host is 127.0.0.1 (confirmed via
 #                              `--options`), which would NOT be reachable

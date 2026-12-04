@@ -1,1 +1,3 @@
-jsonschema[format]>=4.19,<5
+# format-nongpl, not format: the latter pulls in GPL-licensed rfc3987.
+jsonschema[format-nongpl]>=4.19,<5
+rfc3986-validator==0.1.1

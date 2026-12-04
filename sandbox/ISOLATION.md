@@ -261,10 +261,8 @@ ghcr.io/digininja/dvwa:latest --format '{{json .}}'`, whose config
 carries no `User` at all (i.e. root).
 
 DVWA's "Command Injection" page shells out to `ping`, and keeping that
-positive control working needed a real fix, but **not a capability**: an
-earlier draft of this section said `NET_RAW` in `cap_add` was needed for
-it, which was wrong and has been corrected in both this document and
-`sandbox/dvwa/docker-compose.fragment.yml`. `ping` there runs as the
+positive control working needs a fix, but **not a capability**:
+`NET_RAW` in `cap_add` does not help. `ping` there runs as the
 unprivileged `www-data` worker, not root PID 1 — and dropping from root
 to a non-root UID clears a process's capabilities regardless of what's
 in `cap_add`, which only ever reaches PID 1 before that drop. The other

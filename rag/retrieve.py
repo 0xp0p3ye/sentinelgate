@@ -63,8 +63,8 @@ from rag.ingest import (
 logger = logging.getLogger("sentinelgate.rag.retrieve")
 
 # nomic-embed-text's documented query-side task prefix -- see rag/ingest.py's
-# EMBED_DOCUMENT_PREFIX docstring note for the same caveat (not independently re-verified live
-# against `ollama show nomic-embed-text` in this environment; must stay in sync with the
+# EMBED_DOCUMENT_PREFIX docstring note for the same caveat (not verified live
+# against `ollama show nomic-embed-text`; must stay in sync with the
 # ingestion-side prefix).
 EMBED_QUERY_PREFIX = "search_query: "
 
@@ -128,8 +128,8 @@ def _build_filter(vuln_class: str | None) -> Any:
     # a list-valued payload field matches a point if any element of its list equals any of the
     # given target values -- i.e. "this chunk is tagged with at least one of these CWE ids", which
     # is exactly the intended vuln_class filter semantics. (Standard, documented Qdrant filtering
-    # behavior for array-of-keyword payload fields -- not independently re-verified against a
-    # live Qdrant instance in this environment; see the task's final response.)
+    # behavior for array-of-keyword payload fields -- not verified against a
+    # live Qdrant instance.)
     return qmodels.Filter(
         must=[qmodels.FieldCondition(key="cwe_ids", match=qmodels.MatchAny(any=cwe_ids))]
     )

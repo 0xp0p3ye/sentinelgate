@@ -1,43 +1,19 @@
 """dashboard/queries.py -- dashboard-only read queries over the shared db/ schema.
 
-Deliberately NOT added to db/repository.py: that module is a separate,
-already-complete deliverable (built and tested by another agent earlier in
-this same workflow -- see db/schema.sql's own header and
-db/tests/test_repository.py). Its own brief only asked for
-create_scan/store_evidence_report/get_report_by_commit_or_digest/
-record_human_review/get_pending_reviews; it has no "list every scan" or
-"fetch exactly this scan_id" function at all, because the dashboard (this
-module) is the first and only consumer that ever needs either -- every other
-lookup in that file is intentionally keyed by (commit_sha|image_digest), the
-stable *build* identifier, never by the scan-minted-fresh-every-call
-scan_id (guardrails/POLICY.md Sec6.2.3-4).
+db/repository.py keys every lookup by (commit_sha|image_digest), the stable
+*build* identifier, never by scan_id, which is minted fresh on every call
+(guardrails/POLICY.md Sec6.2.3-4). The dashboard is the only consumer that
+needs "list every scan" and "fetch exactly this scan_id", so those two read
+paths live here.
 
-Rather than edit someone else's finished, tested file, this module adds the
-two read paths the dashboard actually needs, following the exact same
-conventions db/repository.py itself documents and uses: plain async
-functions over an already-open psycopg.AsyncConnection, dict_row cursors,
-explicit parameterized SQL, no ORM, no separate connection-lifecycle
-handling (that is dashboard/api.py's job, same split as repository.py's own
-docstring describes).
+Conventions match db/repository.py: plain async functions over an
+already-open psycopg.AsyncConnection, dict_row cursors, explicit
+parameterized SQL, no ORM. Connection lifecycle is dashboard/api.py's job.
 
-Ground truth this file was written against:
-  db/schema.sql                   -- scans/evidence_reports table shapes
-  db/repository.py                -- get_report_by_commit_or_digest, whose
-                                      "latest reported scan for a build"
-                                      definition get_scan_detail below
-                                      REUSES by calling it directly, rather
-                                      than re-deriving the same ORDER BY
-                                      finished_at DESC, created_at DESC
-                                      logic a third time and risking it
-                                      drifting out of sync -- see that
-                                      function's own docstring for why
-                                      multiple independent definitions of
-                                      "latest" is exactly the bug class its
-                                      own author already found and fixed
-                                      once across repository.py's three
-                                      functions.
-  docs/api-contract.md Sec1/Sec3a -- GET /scans (history list) and a single
-                                      scan's own detail view semantics.
+get_scan_detail calls repository.get_report_by_commit_or_digest rather than
+re-deriving its "latest reported scan for a build" ordering, so the two
+definitions of "latest" cannot drift apart. See docs/api-contract.md
+Sec1/Sec3a for the endpoint semantics.
 """
 
 from __future__ import annotations
@@ -105,21 +81,17 @@ async def get_scan_detail(
     that actually has a stored report (repository.get_report_by_commit_or_
     digest's own docstring -- "latest" by finished_at, then created_at).
 
-    If this function merged recorded human_review decisions onto *every*
-    scan's report just by matching commit_sha/image_digest, an *older*
-    rescan of the same build whose report happens to reuse the same
-    finding_id string for a genuinely different finding could show
-    somebody else's decision attached to the wrong finding. That is a real
-    bug, not a hypothetical one -- it is the exact bug class
-    db/repository.py's own author already found and fixed once across that
-    module's three build-keyed lookups (see that module's docstring/to-do.md
-    entry). So: only when this scan_id IS that build's latest-reported scan
-    does this function return the review-merged report; otherwise it
-    returns the raw, un-merged, stored report (still correct and complete
-    on its own -- verdict/confidence/telemetry/coverage/summary are all
-    scan-local facts the merge never touches anyway) plus `latest_scan_id`,
-    so a caller/UI can point a human at the build's current report instead
-    of silently mis-attributing a review.
+    If this function merged recorded human_review decisions onto *every* scan's
+    report just by matching commit_sha/image_digest, an *older* rescan of the
+    same build whose report happens to reuse the same finding_id string for a
+    genuinely different finding could show somebody else's decision attached to
+    the wrong finding. So: only when this scan_id IS that build's
+    latest-reported scan does this function return the review-merged report;
+    otherwise it returns the raw, un-merged, stored report (still correct and
+    complete on its own -- verdict/confidence/telemetry/coverage/summary are
+    all scan-local facts the merge never touches anyway) plus `latest_scan_id`,
+    so a caller/UI can point a human at the build's current report instead of
+    silently mis-attributing a review.
     """
     scan_uuid = uuid.UUID(str(scan_id))
     async with conn.transaction():
@@ -158,11 +130,9 @@ async def get_scan_detail(
         # format:uuid does not constrain case), while `scan_uuid` here is
         # always canonical lowercase (uuid.UUID.__str__'s own rendering). A
         # bare string `==` would wrongly declare an uppercase-UUID report
-        # "not the latest" even when it is -- the exact case-sensitivity
-        # pitfall db/repository.py's own author already found and fixed
-        # once, at the SQL layer, for this same field (schema.sql's
+        # "not the latest" even when it is (likewise, schema.sql's
         # evidence_reports_scan_id_matches_report CHECK casts to ::uuid
-        # rather than comparing text, for identically this reason).
+        # rather than comparing text).
         latest_report_scan_id = uuid.UUID(str(latest_merged["scan_id"]))
         if latest_report_scan_id == scan_uuid:
             result["report"] = latest_merged

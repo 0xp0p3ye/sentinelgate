@@ -4,11 +4,10 @@
 # the mitmproxy egress bridge). The orchestrator/API/CLI runs natively on
 # the host during development (`uvicorn api.main:app`), not in this file --
 # it needs native Ollama (Metal/GPU acceleration; containerizing Ollama on
-# macOS loses that, per mlops-engineer's guidance) and is far easier to
-# iterate on without a rebuild-the-image loop. A Dockerfile packaging the
-# orchestrator+CLI into a distributable image is a separate, later
-# artifact (what the GitHub Action / other CI systems actually run), not
-# this file's job.
+# macOS loses that) and is far easier to
+# iterate on without a rebuild-the-image loop. The repo-root
+# Dockerfile packages the orchestrator+CLI into the image that the GitHub
+# Action and other CI systems run.
 #
 # Bring up: `docker compose up -d`
 # Ollama (native, not here): `ollama pull qwen2.5:7b-instruct && ollama pull nomic-embed-text`
@@ -41,7 +40,7 @@ services:
     networks:
       - core
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5434}:5432" # not 5432: avoids other local Postgres servers
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sentinelgate}
       POSTGRES_USER: ${POSTGRES_USER:-sentinelgate}
@@ -96,8 +95,7 @@ services:
       # DEFAULT_SECURITY_LEVEL env var is NOT a reliable control on its own
       # (a `security` cookie overrides it unconditionally), so this is the
       # actual enforcement point for the evaluation's low-vs-impossible
-      # pairs. Found missing during docker-expert's live verification of
-      # telemetry/mitmproxy -- without this, DVWA_SECURITY_LEVEL=impossible
+      # pairs. Without this, DVWA_SECURITY_LEVEL=impossible
       # never reaches the proxy's cookie pin.
       SENTINELGATE_DVWA_SECURITY_LEVEL: "${DVWA_SECURITY_LEVEL:-low}"
     ports:
@@ -150,7 +148,7 @@ services:
       # Docker's copy-up, is what's unwritable) forcing exactly this failure. This fails CLOSED,
       # not open: a subsequent proxied request got connection-refused, never a silent pass-
       # through. Under `restart: unless-stopped` this becomes a visible crash-restart loop, not a
-      # silent policy bypass -- the failure mode this change could have introduced (and did not).
+      # silent policy bypass.
       #
       # Separately confirmed on this project's actual dev host (Docker Desktop on macOS, NOT
       # Linux): neither a pre-created plain `mkdir -p` (default perms, no chown/chmod) NOR
@@ -166,8 +164,7 @@ services:
       # no relative-to-repo-root resolution of its own, so a relative value only resolves
       # correctly if the orchestrator process's cwd happens to already be this repo root. e.g.:
       #   export SENTINELGATE_FLOWS_ROOT="$(pwd)/.sentinelgate/flows"
-      # run from this repo's root. See README.md's "Running the full stack" section for the
-      # full bring-up sequence this pairs with.
+      # run from this repo's root. start.sh does this.
       - ./.sentinelgate/flows:/flows
     mem_limit: 256m
     cpus: 0.5

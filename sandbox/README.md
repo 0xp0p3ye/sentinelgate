@@ -119,7 +119,7 @@ its own internal challenge-solve state (`server.ts` registers a
 `verify.databaseRelatedChallenges()` middleware and related
 challenge-verification hooks) and exposes a Prometheus `/metrics`
 endpoint. Either could be a corroborating secondary oracle, but neither
-specific public read-path was independently confirmed in this session —
+specific public read-path has been independently confirmed —
 worth a look in Phase 1 if a second, independent confirmation signal is
 wanted, not something to build against yet.
 

@@ -1,22 +1,8 @@
 """verifier/playwright_check.py -- thin, optional, never-raising headless-browser DOM check.
 
-Confirmed directly in THIS environment (not assumed either way, per this task's own
-instruction to check): ``python3 -c "import playwright"`` succeeds -- the ``playwright`` pip
-package (1.60.0) IS installed -- but actually launching a browser fails:
-
-    playwright._impl._errors.Error: BrowserType.launch: Executable doesn't exist at
-    /Users/.../ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-mac-arm64/...
-    Looks like Playwright was just installed or updated.
-    Please run the following command to download new browsers:
-        playwright install
-
-i.e. the real, exercised degrade path in ``verifier/tests/test_playwright_check.py`` is
-"package present, browser binaries missing" (a ``playwright.sync_api.Error`` raised from
-``chromium.launch()``), not "package missing" (an ``ImportError``) -- both are handled below
-and both are unit-tested (the ImportError path via ``monkeypatch.setitem(sys.modules,
-"playwright.sync_api", None)``, since this environment cannot otherwise produce a real one),
-but only the browser-binaries-missing path reflects this environment's actual, lived state.
-No `playwright install` was run, per this task's explicit instruction not to attempt it.
+Two degrade paths are handled, and both return ``STATUS_UNAVAILABLE``: the ``playwright`` package is
+missing (``ImportError``), or it is installed but its browser binaries are not (a
+``playwright.sync_api.Error`` from ``chromium.launch()``; run ``playwright install`` to fix).
 
 Ground truth this module implements: agents/payloads/xss.py's module docstring -- "a
 canary-valued read-back [of ``window.__sentinelgate_xss__``] is unambiguous proof of real

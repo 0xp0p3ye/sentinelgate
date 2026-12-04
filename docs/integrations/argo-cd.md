@@ -273,7 +273,7 @@ spec:
                                    # the mitmproxy image runs as uid 1000 and CRASHES (exit 1,
                                    # fail-closed) if it cannot write its flow log. Without this
                                    # the proxy sidecar crash-loops and the scan degrades to
-                                   # inconclusive. See README.md "Running the full stack" step 3.
+                                   # inconclusive.
       # No hostAliases, and NO juice-shop sidecar in this pod. The target is the
       # SEPARATE pod behind the `juice-shop` ClusterIP Service above: the proxy's
       # SSRF guard rejects a target that resolves to loopback or to this pod's own

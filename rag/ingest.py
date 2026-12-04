@@ -4,9 +4,9 @@ Chunks the static, hand-curated corpus in ``rag/corpus/*.md``, embeds each chunk
 ``nomic-embed-text`` model, and upserts into a Qdrant collection with provenance metadata
 (``source_file``, ``content_hash``, ``cwe_ids``/``attack_technique_ids``, ``ingested_at``).
 
-Scope (see the task brief and ``guardrails/risk_table.md`` row 7): this is the **static**,
+Scope (see ``guardrails/risk_table.md`` row 7): this is the **static**,
 signed-and-read-only corpus path only. Scan-time dynamic-agent new-CVE ingestion is a separate,
-explicitly out-of-scope stretch feature for a later pass and is not implemented here -- nothing in
+explicitly out-of-scope stretch feature and is not implemented here -- nothing in
 this module live-scrapes anything; it only ever reads the files committed under ``rag/corpus/``.
 
 Idempotent: point ids are deterministic (``uuid5`` derived from ``source_file`` + ``chunk_index``),
@@ -57,9 +57,7 @@ DEFAULT_COLLECTION = "sentinelgate_rag_corpus"
 # nomic-embed-text is documented (Nomic's own model card, carried through to the Ollama-hosted
 # version) as trained with task-specific prefixes: "search_document: " for indexed/ingested text,
 # "search_query: " for the query side of a retrieval pair (see rag/retrieve.py's
-# EMBED_QUERY_PREFIX). NOT independently re-verified live against `ollama show nomic-embed-text`
-# in this environment -- that model was not pulled here at the time this module was written (see
-# the task's final response for the exact verification transcript). If a future check of
+# EMBED_QUERY_PREFIX). Not verified live against `ollama show nomic-embed-text`. If a check of
 # `ollama show nomic-embed-text` / Nomic's docs contradicts this, update both prefixes together --
 # ingestion and retrieval must always agree on which prefix convention is in effect.
 EMBED_DOCUMENT_PREFIX = "search_document: "
@@ -120,8 +118,7 @@ def chunk_markdown(text: str, max_chunk_chars: int = MAX_CHUNK_CHARS) -> list[tu
     Step 2 -- any resulting section whose body exceeds ``max_chunk_chars`` is further split on
     blank-line-separated paragraphs, greedily packed so each sub-chunk stays at or under the
     limit. A single paragraph that is itself longer than the limit is kept whole (never split
-    mid-paragraph, never dropped) -- simplicity over strict size enforcement, per the brief's "do
-    not over-engineer a semantic chunker" instruction.
+    mid-paragraph, never dropped) -- simplicity over strict size enforcement.
 
     This intentionally does not recurse into ``###``-and-deeper headings as separate chunk
     boundaries; they remain part of their enclosing ``##`` section's text.
@@ -258,14 +255,6 @@ def embed_text(
         {"model": "nomic-embed-text", "prompt": "..."}
         -> {"embedding": [0.1, 0.2, ...]}
 
-    This exact endpoint path and request/response shape was confirmed live against this project's
-    Ollama instance while writing this module: ``GET /api/tags`` returned ``200`` (server
-    reachable), and ``POST /api/embeddings`` with this payload shape returned a well-formed
-    ``{"error": "model \\"nomic-embed-text\\" not found, try pulling it first"}`` JSON body --
-    i.e. the route and request shape were accepted and parsed correctly; only the model itself was
-    not pulled in that environment at that time. See the task's final response for the exact
-    verification transcript.
-
     Raises ``OllamaEmbeddingError`` on a connection failure, timeout, non-2xx response, or an
     unexpected response shape -- callers (``ingest_all``, ``rag.retrieve.retrieve``) should treat
     this as a live-dependency-unavailable signal, not a code bug.
@@ -314,8 +303,7 @@ def embed_text(
 
 # --------------------------------------------------------------------------------------------- #
 # Qdrant (lazy-imported: pure chunking/parsing logic above can be unit-tested without the
-# qdrant_client package needing to be importable at all, per the brief's "unit-test the chunking
-# logic ... without needing either live service" instruction)
+# qdrant_client package needing to be importable at all)
 # --------------------------------------------------------------------------------------------- #
 
 

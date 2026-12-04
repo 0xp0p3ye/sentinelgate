@@ -41,8 +41,7 @@ Juice Shop's own upload/traversal surface:
   sequences, which Juice Shop's server-side extraction logic is documented
   to write out unsanitized.
 
-ASSUMPTIONS FLAGGED FOR LIVE VERIFICATION (neither re-confirmed against a
-live v20.3.0 container in this session):
+ASSUMPTIONS (not verified against a live v20.3.0 container):
 - The complaint-upload multipart field name is assumed to be ``file``.
 - The Zip Slip trigger's exact extraction-base-directory and entry-naming
   requirement is assumed well-documented in public write-ups but not
@@ -50,7 +49,7 @@ live v20.3.0 container in this session):
   below only claims filesystem_write evidence IF the planted file is found
   under the already-externally-readable ``/juice-shop/data`` volume --
   if the live extraction logic uses a different base directory, this
-  specific template needs its target path updated at Phase 1 bring-up.
+  specific template needs its target path updated.
 """
 
 import io

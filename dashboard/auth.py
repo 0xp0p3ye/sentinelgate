@@ -1,16 +1,11 @@
 """dashboard/auth.py -- bearer-token gate for the /config/* admin surface.
 
-This dashboard has NO authentication on its existing endpoints
-(GET /scans*, GET /reviews/pending, POST /reviews, POST /ingest) -- a
-project-level decision dashboard/api.py's own module docstring already
-documents as acceptable for read-only reporting and already flags as a
-gap for its one existing write endpoint. The new vendor/API-key config
-surface this task adds is a different risk class entirely: it can create,
-view, and test third-party API key configuration, so every `/config/*`
-route -- read AND write -- is gated behind the `require_admin` dependency
-below. Every existing endpoint, and the new `/analytics/*` read-only
-reporting endpoints, stay exactly as open as they are today; see
-dashboard/api.py's own docstring for where the line is drawn and why.
+The dashboard's reporting and review endpoints (GET /scans*,
+GET /reviews/pending, POST /reviews, POST /ingest, GET /analytics/*) have NO
+authentication. The vendor/API-key config surface is a different risk class: it
+can create, view, and test third-party API key configuration, so every
+`/config/*` route -- read AND write -- is gated behind the `require_admin`
+dependency below.
 
 DASHBOARD_ADMIN_TOKEN / generate-and-print-once
 -------------------------------------------------

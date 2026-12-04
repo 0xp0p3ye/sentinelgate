@@ -14,12 +14,9 @@ network-layer re-enforcement):
     Sec0/Sec1 says must never be trusted on its own: :func:`check_target`.
 
 This module loads a target allowlist from a **plain JSON file** matching
-``config.schema.json``'s ``target_allowlist`` shape. NOTE, per this task's
-own brief: another agent in this workflow is building a database schema
-with (as far as this module can tell, without having seen that agent's
-file) a ``target_allowlist`` table of the same logical shape. This loader
-is the plain-file version for now; reconciling it with the DB-backed
-version is explicitly left open -- see this project's to-do.md.
+``config.schema.json``'s ``target_allowlist`` shape.
+``db/schema.sql`` defines a ``target_allowlist`` table of the same shape;
+this loader does not read it.
 
 Neither function here performs DNS resolution or makes any network call.
 Resolving a hostname to an IP, and re-resolving on every request/redirect,

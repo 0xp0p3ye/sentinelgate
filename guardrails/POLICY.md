@@ -4,10 +4,6 @@
 enforcement code) and must match this document or update it via a reviewed change (see
 "Versioning & change control" at the end).
 
-**Owners:** security-engineer (this doc), with cross-team contract surfaces owned jointly:
-api-designer (`docs/api-contract.md` — exit codes, evidence-report schema),
-docker-expert (sandbox network/container hardening), ml-engineer (RAG ingestion pipeline).
-
 **Last updated:** 2026-10-31.
 
 ## 0. Why this document exists, and the one rule everything else depends on
@@ -114,11 +110,10 @@ finds anything.
 All numbers below are **PROVISIONAL — explicitly flagged for Phase 5 recalibration** against
 measured throughput, not asserted as tuned. Rough justification shown so the reasoning is
 auditable: a 7B model (Qwen2.5-7B-Instruct) via Ollama on Apple Silicon with 16GB unified memory
-has not been benchmarked in this session (no Ollama server was running when this doc was
-written); published community figures for 7B Q4 models on M-series chips are commonly in the
-~15–30 generated-tokens/sec range, so this policy budgets conservatively against ~15 tok/s
-*sustained decode* to avoid setting a wall-clock ceiling that makes every run inconclusive by
-construction (an unusable gate is as bad as an unsafe one).
+has not been benchmarked; published community figures for 7B Q4 models on M-series chips are
+commonly in the ~15–30 generated-tokens/sec range, so this policy budgets conservatively against
+~15 tok/s *sustained decode* to avoid setting a wall-clock ceiling that makes every run
+inconclusive by construction (an unusable gate is as bad as an unsafe one).
 
 | Budget | Default | Scope | Notes |
 |---|---|---|---|
@@ -300,9 +295,9 @@ target the allowlisted endpoint is exactly the kind of claim §1 says not to tru
   `cap_drop: ALL` (add back only what the base image genuinely needs), `no-new-privileges`,
   memory and `pids-limit` caps, **no `docker.sock` mount into any target or agent container**,
   and **no host bind-mounts for target containers** (seed data/canaries are baked into the
-  image, not mounted from the host filesystem). **Checked against the actual sandbox fragments
-  docker-expert wrote (`sandbox/dvwa/docker-compose.fragment.yml`,
-  `sandbox/juice-shop/docker-compose.fragment.yml`), not assumed:** both already set `cap_drop:
+  image, not mounted from the host filesystem). **In the sandbox fragments
+  (`sandbox/dvwa/docker-compose.fragment.yml`,
+  `sandbox/juice-shop/docker-compose.fragment.yml`):** both already set `cap_drop:
   [ALL]`, `no-new-privileges:true`, `mem_limit`, and `pids_limit` exactly as described above, and
   both use `internal: true` networks. Their `volumes:` entries were read line by line, not just
   grepped for keywords: DVWA, its MariaDB sidecar, and Juice Shop each use a **named volume only**
@@ -333,7 +328,7 @@ target the allowlisted endpoint is exactly the kind of claim §1 says not to tru
   not claimed with the same confidence on this policy's own authority alone — Docker Desktop's
   synchronized file-sharing feature can expose host paths into that VM when enabled on
   bind-mounted paths. This is independently corroborated from a second source inside the project,
-  not just asserted here: it is the exact reasoning docker-expert's own Juice Shop fragment
+  not just asserted here: it is the exact reasoning the Juice Shop fragment's own
   comment gives for choosing a named volume over a bind mount (quoted in full two bullets above).
   It remains a second, independent reason the "no host bind-mounts for target containers" rule
   exists. Confirm against the current Docker Desktop release's own docs

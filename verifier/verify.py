@@ -69,8 +69,7 @@ number fed into it):
     one -- see ``BASELINE_CONTROL_TECHNIQUE``) did not itself pass, per
     ``agents/payloads/rce.py``'s own module docstring: a failed injection template is
     ambiguous between "not vulnerable" and "the baseline itself is broken" unless that
-    control is known to have passed. A third case, found during an advisor review pass after
-    the DOM-evidence rule above was added, is scored neither as checked NOR ignored: a
+    control is known to have passed. A third case is scored neither as checked NOR ignored: a
     template :func:`is_dom_rule_excluded` by that rule (``confirmed=True`` via an untrusted
     fallback channel, with no real DOM corroboration) showed REAL, if untrustworthy, positive
     signal -- treating it as an ordinary checked-negative would silently convert the
@@ -86,8 +85,7 @@ number fed into it):
     to be overridden by ``guardrails.outcome.evaluate_finding`` regardless of what confidence
     says (R8's coverage gate runs before confidence is ever consulted).
 
-CORRECTNESS NOTES FOUND WHILE DESIGNING THIS MODULE (each verified against the real file
-listed, not assumed):
+CORRECTNESS NOTES:
 
   * ``agents/payloads/rce.py``'s ``dvwa_rce_baseline_ping_control`` (``technique=
     "baseline_control"``) is explicitly "NOT a vulnerability finding" per its own docstring --
@@ -113,32 +111,21 @@ listed, not assumed):
     response from counting as a meaningfully-checked channel in
     :func:`score_not_exploitable_confidence` (it does NOT change what
     ``success_criteria.evaluate()`` itself returns -- only this module's own confidence
-    input). **Not verified against a live DVWA container in this environment** (no Docker
-    stack running) -- flagged, not silently assumed fixed.
-  * ``guardrails.outcome.evaluate_finding``'s real keyword is ``inconclusive_reason``
-    (required, and validated against ``guardrails.outcome.SYSTEM_FAILURE_REASONS``, whenever
-    ``verdict="inconclusive"``) -- this task brief's own summary of that function omitted it;
-    read directly from ``guardrails/outcome.py`` before writing the call below, not guessed.
-  * ``guardrails.outcome.aggregate_scan_verdict`` returns a plain ``tuple[str,
-    Optional[str]]`` (``(gate_verdict, inconclusive_reason)``), not an ``AggregateResult``
-    object -- this task brief's summary of that function's return type was also wrong; this
-    module does not call ``aggregate_scan_verdict`` at all (that is a whole-scan,
-    multi-finding aggregation the orchestrator performs, not this per-finding module's job),
-    but ``FindingVerification`` exposes ``.automatic_outcome``/``.inconclusive_reason`` as
-    exactly the per-finding inputs that function needs, for whoever does call it later.
-  * **A real scoring bug this module's own test suite caught, not a hypothetical:**
+    input). **Not verified against a live DVWA container.**
+  * ``guardrails.outcome.evaluate_finding`` requires ``inconclusive_reason`` (one of
+    ``guardrails.outcome.SYSTEM_FAILURE_REASONS``) whenever ``verdict="inconclusive"``.
+  * This module does not call ``guardrails.outcome.aggregate_scan_verdict``: that is a whole-scan
+    aggregation the orchestrator performs. ``FindingVerification`` exposes
+    ``.automatic_outcome``/``.inconclusive_reason`` as the per-finding inputs it needs.
+  * **A populated channel is not a fired channel.**
     ``verifier.canary.http_response_observation`` always returns a populated (non-``None``)
-    dict once ANY response was received, matched or not -- so a cheaper "is
-    ``observation[et]`` non-``None``" check (this module's first draft) credited
-    ``http_response`` on every confirmed finding regardless of whether its data played any
-    actual role. Concretely: an XSS template confirmed purely via a real DOM-execution proof
-    was ALSO getting ``http_response`` weight added for an unrelated, non-matching response
-    body, inflating its score past the auto-block threshold for the wrong reason. Fixed by
-    :func:`_fired_channels`: single-channel-sufficiency testing (re-running the REAL
-    ``evaluate()`` with each channel in isolation) rather than reimplementing any matching
-    logic. See that function's own docstring for why this is sound for every template in this
+    dict once ANY response was received, matched or not, so checking "is ``observation[et]``
+    non-``None``" would credit ``http_response`` on every confirmed finding and could push an
+    XSS finding confirmed only by DOM execution past the auto-block threshold.
+    :func:`_fired_channels` instead re-runs the real ``evaluate()`` with each channel in
+    isolation. See that function's own docstring for why this is sound for every template in this
     library specifically (none require two channels jointly).
-  * **A real false-BLOCK path this module's own test suite caught, not a hypothetical:**
+  * **An HTTP match alone never confirms a DOM-based XSS template.**
     ``agents.payloads._shared.dom_variable_equals_canary(..., also_http_substring=...)``
     (3 of this library's 6 XSS templates) is satisfied by a real DOM execution proof OR by the
     raw HTTP response merely CONTAINING both a fixed substring (e.g. ``"<script>"``) and the
@@ -147,25 +134,21 @@ listed, not assumed):
     ``[a-z0-9-]``-only alphabet survives HTML-entity-escaping unchanged, so it can appear
     verbatim in a harmlessly-rendered page). Trusting ``confirmed=True`` from that fallback
     alone, with no real DOM confirmation, is exactly the "raw-HTML substring search" false
-    positive this task brief's own item 3 explicitly warns against -- fixed in
-    :func:`counts_as_confirmation`: any template that declares ``dom_script_executed`` at all
-    must show it among its ``fired_channels``, independent of whatever ``confirmed`` already
-    says. **Not verified against a live DVWA container at its "impossible" security level in
-    this environment** (no Docker stack running) -- the false-positive mechanism itself was
-    verified directly against the real ``evaluate()`` function with a synthetic body in this
-    module's test suite, not against a live, sanitized DVWA response.
+    positive that :func:`counts_as_confirmation` prevents: any template that declares
+    ``dom_script_executed`` at all must show it among its ``fired_channels``, independent of
+    whatever ``confirmed`` already says. This is tested with a synthetic body, **not against a
+    live DVWA container at its "impossible" security level**.
 
 AGENT-FAILURE PRECEDENCE (why ``AgentRunResult.inconclusive_reason``/``stopped_reason`` are
 read at all, despite Sec0, and exactly when): ``agents.base.ExploitAgent.run()``'s phase-1
 (baseline/coverage) send loop is unconditional and always runs BEFORE phase 2 (the optional,
 LLM-driven adaptive loop) -- so a phase-2-only failure (``stopped_reason="llm_error"``, which
-is this environment's own, confirmed, every-single-run reality: zero Ollama models are
-pulled, and ``inconclusive_reason="internal_error"`` is set alongside it) must never downgrade
-a fully-covered, already-collected phase-1 result to a system-failure INCONCLUSIVE -- AND,
-separately, must never be trusted to EXPLAIN an incomplete phase-1 coverage gap either, since
-it is present on every run in this environment regardless of whether phase 1 itself had any
-problem at all. This module therefore evaluates independent telemetry FIRST, in this order,
-and consults self-report only in the one remaining case, narrowly:
+happens on every run with no model available, with ``inconclusive_reason="internal_error"`` set
+alongside it) must never downgrade a fully-covered, already-collected phase-1 result to a
+system-failure INCONCLUSIVE -- AND, separately, must never be trusted to EXPLAIN an incomplete
+phase-1 coverage gap either, since it can be present regardless of whether phase 1 itself had any
+problem at all. This module therefore evaluates independent telemetry FIRST, in this order, and
+consults self-report only in the one remaining case, narrowly:
 
   1. Did any independently-confirming, non-baseline-control template fire (with DOM evidence
      present whenever a template declares it at all -- see ``counts_as_confirmation``)? ->
@@ -181,8 +164,8 @@ and consults self-report only in the one remaining case, narrowly:
      signal (``budget_exhausted`` can also occur purely within phase 2, after phase 1 already
      finished), but it is a far less misleading one than accepting every
      ``guardrails.outcome.SYSTEM_FAILURE_REASONS`` value unconditionally, which would make
-     ``coverage_not_proven`` (R8) practically unreachable in this environment. In every other
-     case, let ``evaluate_finding`` itself derive ``coverage_not_proven`` (R8) from
+     ``coverage_not_proven`` (R8) practically unreachable whenever no model is available. In every
+     other case, let ``evaluate_finding`` itself derive ``coverage_not_proven`` (R8) from
      ``coverage_proven=False`` -- this module does not trust self-report to decide THIS case at
      all; it only uses self-report, narrowly, to pick a better label for a conclusion telemetry
      already reached on its own.
@@ -266,10 +249,9 @@ class TemplateVerification:
         Which of this template's declared ``evidence_types`` INDEPENDENTLY fired, per
         :func:`_fired_channels`'s single-channel-sufficiency testing (plus a synthetic
         ``canary_exfiltrated`` credit when applicable) -- deliberately NOT "``observation[et]``
-        is non-``None``": that cheaper check was this module's own first-draft bug (fixed
-        during an advisor review pass), since ``http_response_observation`` always returns a
-        populated dict once checked, matched or not, which would credit ``http_response`` on
-        every confirmed finding regardless of whether its data played any real role. Used to
+        is non-``None``": that cheaper check is wrong, since ``http_response_observation`` always
+        returns a populated dict once checked, matched or not, which would credit ``http_response``
+        on every confirmed finding regardless of whether its data played any real role. Used to
         weight :func:`score_confirmed_confidence` -- only relevant once ``confirmed=True``.
     ``channels_checked``:
         Which of this template's declared ``evidence_types`` had their CORRESPONDING CHANNEL
@@ -277,10 +259,10 @@ class TemplateVerification:
         from the three ``ChannelResult`` objects directly, NEVER from the merged ``observation``
         dict, because a checked-but-negative channel and a never-checked one are, by design,
         both ``None`` in ``observation`` (that collapse is correct for ``evaluate()``'s sake,
-        but would silently zero out :func:`score_not_exploitable_confidence` for every clean
-        result if read from ``observation`` instead -- this was caught by this module's own
-        test suite, not assumed correct). Used to weight :func:`score_not_exploitable_confidence`
-        -- only relevant once coverage is proven and nothing fired.
+        but would silently zero out :func:`score_not_exploitable_confidence` for every clean result
+        if read from ``observation`` instead). Used to weight
+        :func:`score_not_exploitable_confidence` -- only relevant once coverage is proven and
+        nothing fired.
     ``fired_channels``:
         Which of ``http_response``/``filesystem_write``/``dom_script_executed`` INDEPENDENTLY
         satisfy ``success_criteria.evaluate()`` on their own (single-channel sufficiency --
@@ -339,7 +321,7 @@ def counts_as_confirmation(result: TemplateVerification, confirmed_payload_ids: 
     """Whether ``result`` firing counts as independent confirming evidence at all -- see
     module docstring's "CORRECTNESS NOTES" bullets.
 
-    The DOM-evidence check below closes a real false-BLOCK path, not a hypothetical one:
+    The DOM-evidence check below closes a false-BLOCK path:
     ``agents.payloads._shared.dom_variable_equals_canary(..., also_http_substring=...)`` (used
     by 3 of this library's 6 XSS templates) is satisfied EITHER by a real DOM execution proof
     OR by the raw HTTP response merely containing both the literal substring (e.g.
@@ -347,11 +329,10 @@ def counts_as_confirmation(result: TemplateVerification, confirmed_payload_ids: 
     (DVWA's own pages always include unrelated ``<script>`` tags; the canary's
     ``[a-z0-9-]``-only alphabet survives HTML-entity-escaping unchanged). Trusting that http
     fallback alone, with no real DOM confirmation, would let an XSS payload that was actually
-    neutralized still resolve to ``confirmed_exploitable`` -- the exact false-BLOCK this task
-    brief's own emphasis on "actually executed... not a raw-HTML substring search" exists to
-    prevent. So for any template that DECLARES ``dom_script_executed`` at all, a real DOM check
-    must independently have fired (be in ``fired_channels``) for this to count, regardless of
-    whether ``confirmed`` is already ``True`` via the weaker http path.
+    neutralized still resolve to ``confirmed_exploitable`` -- a false BLOCK. So for any template
+    that DECLARES ``dom_script_executed`` at all, a real DOM check must independently have fired
+    (be in ``fired_channels``) for this to count, regardless of whether ``confirmed`` is already
+    ``True`` via the weaker http path.
     """
     if not result.confirmed:
         return False
@@ -397,9 +378,7 @@ def is_dom_rule_excluded(result: TemplateVerification) -> bool:
     a template this excludes showed REAL, if untrustworthy, positive signal (something
     reflected the canary alongside a script marker) -- scoring it as an ordinary
     checked-negative, the same as a template that genuinely found nothing, would silently
-    convert a prevented false-BLOCK into a false-PASS instead. Caught by this module's own
-    test suite during an advisor review pass, not assumed safe just because the BLOCK side was
-    already fixed.
+    convert a prevented false-BLOCK into a false-PASS instead.
     """
     return (
         result.confirmed
@@ -495,15 +474,11 @@ def _fired_channels(
     This answers a different, narrower question than "is ``observation[key]`` non-``None``":
     ``http_response_observation`` always returns a populated dict once ANY response was
     received, matched or not, so that cheaper check would credit ``http_response`` on every
-    confirmed finding regardless of whether its data played any actual role -- confirmed by
-    this module's own test suite to be a real, not hypothetical, scoring bug (a DOM-confirmed
-    XSS template was over-scoring an unrelated, non-matching http body as corroborating
-    evidence). Single-channel-sufficiency testing is sound here specifically because every
-    template in ``agents/payloads/*.py`` is satisfied by AT MOST one of these three channels
-    at a time (checked directly against every template's own ``evaluate()`` logic while
-    building this module, not assumed) -- so if the merged observation confirms, exactly the
-    channel(s) that independently would have confirmed it alone are found here, nothing is
-    missed and nothing is double-counted.
+    confirmed finding regardless of whether its data played any actual role.
+    Single-channel-sufficiency testing is sound here specifically because every template in
+    ``agents/payloads/*.py`` is satisfied by AT MOST one of these three channels at a time -- so if
+    the merged observation confirms, exactly the channel(s) that independently would have confirmed
+    it alone are found here, nothing is missed and nothing is double-counted.
     """
     fired: set[str] = set()
     for key in _CHANNEL_KEYS:
@@ -921,18 +896,17 @@ def verify_finding(
         confidence = score_confirmed_confidence(confirming)
     elif not coverage.proven:
         # Narrowed to stopped_reason == "budget_exhausted" specifically, NOT "any recognized
-        # system-failure reason" -- see module docstring's "AGENT-FAILURE PRECEDENCE". In this
-        # task's own environment, EVERY real ExploitAgent.run() ends with
-        # stopped_reason="llm_error"/inconclusive_reason="internal_error" (zero Ollama models
-        # pulled), and that failure is always phase-2-only (phase 1's unconditional baseline
-        # send loop has already fully run by the time phase 2 even starts) -- so it is
-        # NEVER informative about why phase-1 coverage might be incomplete. Accepting it here
-        # would relabel every single real coverage gap "internal_error", making
-        # coverage_not_proven (R8) practically unreachable despite being the correct label.
-        # "budget_exhausted" specifically CAN occur mid-phase-1 (a direct, genuine cause of an
-        # incomplete baseline send) -- not a perfect signal either (it can also occur purely
-        # within phase 2, after phase 1 already finished), but a much less misleading one than
-        # treating every SYSTEM_FAILURE_REASONS value as equally trustworthy here.
+        # system-failure reason" -- see module docstring's "AGENT-FAILURE PRECEDENCE". When no
+        # model is available, every ExploitAgent.run() ends with
+        # stopped_reason="llm_error"/inconclusive_reason="internal_error", and that failure is
+        # always phase-2-only (phase 1's unconditional baseline send loop has already fully run by
+        # the time phase 2 even starts) -- so it is NEVER informative about why phase-1 coverage
+        # might be incomplete. Accepting it here would relabel every single real coverage gap
+        # "internal_error", making coverage_not_proven (R8) practically unreachable despite being
+        # the correct label. "budget_exhausted" specifically CAN occur mid-phase-1 (a direct,
+        # genuine cause of an incomplete baseline send) -- not a perfect signal either (it can also
+        # occur purely within phase 2, after phase 1 already finished), but a much less misleading
+        # one than treating every SYSTEM_FAILURE_REASONS value as equally trustworthy here.
         failure_reason = agent_run_result.inconclusive_reason
         if agent_run_result.stopped_reason == "budget_exhausted" and failure_reason in O.SYSTEM_FAILURE_REASONS:
             verdict = "inconclusive"

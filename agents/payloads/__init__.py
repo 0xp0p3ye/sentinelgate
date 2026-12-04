@@ -2,7 +2,7 @@
 
 Plain Python data + pure functions. Nothing in this package makes a
 network call, opens a socket, or imports an LLM/HTTP client library; it
-exists to be imported by the (separately-built) LLM-driven agent runtime,
+exists to be imported by the LLM-driven agent runtime (agents/base.py),
 which renders a chosen ``PayloadTemplate`` against a real canary and
 actually sends it.
 
