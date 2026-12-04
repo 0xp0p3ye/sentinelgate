@@ -56,7 +56,7 @@ PAYLOADS: list[PayloadTemplate] = [
         path_pattern="/#/search",
         applicable_targets=["juice-shop"],
         query_params_template={
-            "q": '<iframe src="javascript:window.' + _DOM_MARKER + "='" + _C + '\'">'
+            "q": '<iframe src="javascript:window.top.' + _DOM_MARKER + "='" + _C + '\'">'
         },
         success_criteria=dom_variable_equals_canary(
             _DOM_MARKER,
