@@ -27,10 +27,12 @@ def _reset_auth_cache():
     auth._reset_cache_for_tests()
 
 
-def _make_request(authorization: str | None) -> Request:
+def _make_request(authorization: str | None, x_admin_token: str | None = None) -> Request:
     headers: list[tuple[bytes, bytes]] = []
     if authorization is not None:
         headers.append((b"authorization", authorization.encode("utf-8")))
+    if x_admin_token is not None:
+        headers.append((b"x-admin-token", x_admin_token.encode("utf-8")))
     scope: dict[str, Any] = {
         "type": "http",
         "headers": headers,
@@ -38,6 +40,41 @@ def _make_request(authorization: str | None) -> Request:
         "path": "/config/vendors",
     }
     return Request(scope)
+
+
+def test_require_admin_accepts_x_admin_token_header(monkeypatch):
+    monkeypatch.setenv(auth.ADMIN_TOKEN_ENV_VAR, "tok-123")
+    # No Authorization header at all -- token arrives only via X-Admin-Token,
+    # exactly as the browser sends it when the Basic password gate owns
+    # Authorization. This must NOT raise.
+    asyncio.get_event_loop().run_until_complete(
+        auth.require_admin(_make_request(authorization=None, x_admin_token="tok-123"))
+    )
+
+
+def test_require_admin_rejects_wrong_x_admin_token(monkeypatch):
+    monkeypatch.setenv(auth.ADMIN_TOKEN_ENV_VAR, "tok-123")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.get_event_loop().run_until_complete(
+            auth.require_admin(_make_request(authorization=None, x_admin_token="wrong"))
+        )
+    assert exc.value.status_code == 401
+
+
+def test_require_admin_still_accepts_authorization_bearer(monkeypatch):
+    monkeypatch.setenv(auth.ADMIN_TOKEN_ENV_VAR, "tok-123")
+    asyncio.get_event_loop().run_until_complete(
+        auth.require_admin(_make_request(authorization="Bearer tok-123"))
+    )
+
+
+def test_require_admin_prefers_x_admin_token_over_basic_authorization(monkeypatch):
+    # A Basic Authorization header (the page gate) alongside a valid
+    # X-Admin-Token must authenticate via the latter, not choke on the former.
+    monkeypatch.setenv(auth.ADMIN_TOKEN_ENV_VAR, "tok-123")
+    asyncio.get_event_loop().run_until_complete(
+        auth.require_admin(_make_request(authorization="Basic c2c6cHc=", x_admin_token="tok-123"))
+    )
 
 
 # ============================================================================

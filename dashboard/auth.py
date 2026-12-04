@@ -100,6 +100,24 @@ def _extract_bearer_token(authorization_header: Optional[str]) -> Optional[str]:
     return value.strip()
 
 
+def _extract_admin_token(request: Request) -> Optional[str]:
+    """The admin token, from the dedicated `X-Admin-Token` header if present,
+    else from a standard `Authorization: Bearer <token>` header.
+
+    The `X-Admin-Token` header exists so the optional dashboard-wide password
+    gate (dashboard/frontend/src/proxy.ts) can own the `Authorization` header
+    for HTTP Basic auth without colliding with this admin token: a browser that
+    has authenticated the Basic gate sends `Authorization: Basic ...`
+    automatically on every same-origin request, so the admin surface carries
+    its token in a separate header instead. Direct API clients (curl, tests)
+    may still use `Authorization: Bearer <token>`.
+    """
+    header_token = request.headers.get("x-admin-token")
+    if header_token and header_token.strip():
+        return header_token.strip()
+    return _extract_bearer_token(request.headers.get("authorization"))
+
+
 _UNAUTHORIZED_HEADERS = {"WWW-Authenticate": "Bearer"}
 
 
@@ -129,11 +147,11 @@ async def require_admin(request: Request) -> None:
     overload) -- without the encode, a client sending a non-ASCII bearer
     token would get an unhandled 500 instead of a clean 401.
     """
-    provided = _extract_bearer_token(request.headers.get("authorization"))
+    provided = _extract_admin_token(request)
     if provided is None:
         raise HTTPException(
             status_code=401,
-            detail="missing or malformed Authorization header -- expected 'Bearer <token>'",
+            detail="missing admin token -- expected 'X-Admin-Token: <token>' or 'Authorization: Bearer <token>'",
             headers=_UNAUTHORIZED_HEADERS,
         )
     configured = resolve_admin_token()
