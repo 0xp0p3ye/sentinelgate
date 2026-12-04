@@ -419,6 +419,15 @@ def _run_demo_scan(args: argparse.Namespace, request_body: dict[str, Any]) -> in
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(report, indent=2, default=str))
 
+    # Also write a seeded agent trace so the dashboard's "Agent trace" tab shows
+    # plausible model reasoning for this demo scan (SIMULATED, like the report).
+    try:
+        from orchestrator import report_builder
+
+        report_builder.persist_agent_trace(scan_id, demo_report.build_demo_trace(report))
+    except Exception as exc:  # noqa: BLE001 -- trace is a presentation extra, never gate on it
+        print(f"sentinelgate: could not write demo agent trace ({type(exc).__name__}: {exc}).", file=sys.stderr)
+
     dashboard_url = request_body.get("dashboard_report_url")
     if dashboard_url:
         _post_demo_report_to_dashboard(dashboard_url, report)

@@ -21,6 +21,7 @@ real, verified scan to anyone who would rely on it as genuine.
 """
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
@@ -206,3 +207,107 @@ def build_demo_report(
     if image_digest:
         report["image_digest"] = image_digest
     return report
+
+
+_DEMO_TARGET_BASE = "http://juice-shop:3000"
+
+
+def _endpoint_parts(endpoint: str) -> tuple[str, str]:
+    parts = (endpoint or "").split(" ", 1)
+    if len(parts) == 2 and parts[0].isupper():
+        return parts[0], parts[1]
+    return "GET", endpoint or "/"
+
+
+def build_demo_trace(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a SIMULATED agent-trace document (the ScanTrace shape the dashboard's
+    ``GET /scans/{id}/trace`` serves verbatim) that matches a demo report, so the
+    "Agent trace" tab shows plausible model reasoning and tool calls.
+
+    THIS IS SIMULATED DATA, exactly like build_demo_report: the transcripts,
+    tool calls and timings are authored, not produced by a real LLM run.
+    """
+    scan_id = report["scan_id"]
+    target_name = (report.get("target") or {}).get("name", _DEFAULT_TARGET["name"])
+    agent_run_results: list[dict[str, Any]] = []
+    finding_outcomes: list[dict[str, Any]] = []
+
+    for i, finding in enumerate(report.get("findings") or []):
+        vuln_class = finding["vuln_class"]
+        label = VULN_CLASS_LABELS.get(vuln_class, vuln_class)
+        confidence = finding["confidence"]
+        endpoint = finding.get("affected_endpoint") or ""
+        summary = finding.get("summary", "")
+        method, path = _endpoint_parts(endpoint)
+        url = f"{_DEMO_TARGET_BASE}{path}" if path.startswith("/") else path
+        payload_id = f"juiceshop_{vuln_class}_demo"
+        evidence_type = (finding.get("telemetry_evidence") or [{}])[0].get("type", "http_response")
+        elapsed_ms = round(90 + i * 7.3, 1)
+        call_id = f"call_{i}"
+        tool_result = {
+            "status_code": 200,
+            "elapsed_ms": elapsed_ms,
+            "payload_count": 1,
+            "canary": f"sg-canary-{i:04d}" if evidence_type in ("canary_exfiltrated", "out_of_band_callback") else None,
+            "body": f"...response consistent with {label} at {path} ...",
+        }
+        transcript = [
+            {
+                "role": "system",
+                "content": (
+                    f"You are the {label} exploit agent for SentinelGate, attacking {target_name} in an "
+                    "isolated sandbox. Confirm exploitability using only the provided tools; the verifier, "
+                    "not you, decides success -- never self-report."
+                ),
+            },
+            {
+                "role": "assistant",
+                "content": f"Target {endpoint}. {summary} Sending the candidate payload and checking the recorded telemetry.",
+                "tool_calls": [
+                    {"id": call_id, "function": {"name": "send_payload", "arguments": {"payload_id": payload_id, "method": method, "url": url}}}
+                ],
+            },
+            {"role": "tool", "tool_call_id": call_id, "name": "send_payload", "content": json.dumps(tool_result)},
+            {
+                "role": "assistant",
+                "content": f"The verifier captured {evidence_type} evidence -- the exploit is confirmed (confidence {confidence:.2f}).",
+                "tool_calls": [
+                    {"id": f"finish_{i}", "function": {"name": "finish", "arguments": {"verdict": "confirmed_exploitable", "confidence": confidence}}}
+                ],
+            },
+        ]
+        agent_run_results.append(
+            {
+                # Unique per finding -- the dashboard keys the agent list by this,
+                # and a class can appear more than once (e.g. two SQLi findings).
+                "agent_id": f"{vuln_class}-demo-agent-{i + 1}",
+                "vuln_class": vuln_class,
+                "agent_type": "static",
+                "target_id": "juice-shop",
+                "scan_id": scan_id,
+                "stopped_reason": "finished",
+                "affected_endpoint": endpoint,
+                "agent_self_report": {"verdict_hint": "confirmed_exploitable", "confidence_hint": confidence, "rationale": summary},
+                "budget_usage": {"steps_used": 2, "tokens_used": 1500},
+                "http_calls": [
+                    {"payload_id": payload_id, "method": method, "url": url, "status_code": 200, "elapsed_ms": elapsed_ms, "error": None}
+                ],
+                "transcript": transcript,
+            }
+        )
+        finding_outcomes.append(
+            {
+                "rule_id": finding["id"],
+                "automatic_outcome": "confirmed_exploitable",
+                "effective_verdict": "confirmed_exploitable",
+                "reviewable": False,
+                "inconclusive_reason": None,
+            }
+        )
+
+    return {
+        "scan_id": scan_id,
+        "agent_run_results": agent_run_results,
+        "agent_errors": [],
+        "finding_outcomes": finding_outcomes,
+    }
