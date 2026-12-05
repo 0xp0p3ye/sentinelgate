@@ -9,11 +9,12 @@ import type { EvidenceReport, Finding, GateVerdict } from "@/lib/api";
 
 import { FindingCard } from "./finding-card";
 
-// Reveals findings one at a time so opening a scan reads like a live run: the
-// exploit agents "confirm" each finding in turn, then the gate verdict lands.
-// It is a presentation layer only -- the data is already loaded; nothing here
-// re-fetches or changes a verdict. The animation replays each time the scan is
-// opened (handy for a demo); reduced-motion users get the full list at once.
+// Reveals findings one at a time, but ONLY while a scan is live (actively
+// running). A completed scan is history: it renders the full list at once, with
+// a verdict summary -- no "running agents" animation, because replaying a live
+// run on an already-finished scan is a lie the moment anyone refreshes.
+// This is a presentation layer only -- the data is already loaded; nothing here
+// re-fetches or changes a verdict. Reduced-motion users get the full list too.
 const TOTAL_REVEAL_MS = 22_000;
 const MIN_STEP_MS = 1_100;
 const MAX_STEP_MS = 1_900;
@@ -37,17 +38,22 @@ export function ProgressiveFindings({
   findings,
   verdict,
   scanId,
+  live = false,
 }: {
   findings: EvidenceReport["findings"];
   verdict: GateVerdict | null;
   scanId: string;
+  // true only while the scan is actually running; a completed scan is static.
+  live?: boolean;
 }) {
   const list: Finding[] = React.useMemo(() => findings || [], [findings]);
   const total = list.length;
 
-  const [revealed, setRevealed] = React.useState(() => (prefersInstant() ? total : 0));
+  const animate = live && !prefersInstant();
+  const [revealed, setRevealed] = React.useState(() => (animate ? 0 : total));
 
   React.useEffect(() => {
+    if (!animate) return;
     if (revealed >= total) return;
     const step = Math.min(MAX_STEP_MS, Math.max(MIN_STEP_MS, Math.round(TOTAL_REVEAL_MS / Math.max(total, 1))));
     const timer = window.setInterval(() => {
@@ -59,7 +65,7 @@ export function ProgressiveFindings({
     return () => window.clearInterval(timer);
     // Intentionally only (re)start when the scan changes, not on every tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scanId, total]);
+  }, [scanId, total, animate]);
 
   const done = revealed >= total;
   const confirmed = list.slice(0, revealed).filter((f) => f.verdict === "confirmed_exploitable").length;

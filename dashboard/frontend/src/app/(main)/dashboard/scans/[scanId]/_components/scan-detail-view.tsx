@@ -164,6 +164,7 @@ export function ScanDetailView({ scanId }: { scanId: string }) {
                       findings={detail.report.findings || []}
                       verdict={detail.scan.gate_verdict}
                       scanId={scanId}
+                      live={detail.scan.status === "running"}
                     />
                   </div>
                 </>
