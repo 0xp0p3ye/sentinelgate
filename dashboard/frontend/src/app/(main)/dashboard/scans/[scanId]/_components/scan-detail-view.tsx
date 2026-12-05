@@ -4,7 +4,7 @@ import * as React from "react";
 
 import Link from "next/link";
 
-import { ArrowLeft, Box, ShieldAlert } from "lucide-react";
+import { ArrowLeft, Box, Loader2, ShieldAlert } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -24,20 +24,40 @@ export function ScanDetailView({ scanId }: { scanId: string }) {
   const [detail, setDetail] = React.useState<ScanDetailResponse | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
+  // True once any poll has seen this scan running. Drives the one-time finding
+  // reveal: it plays on the running -> completed transition the viewer actually
+  // watched, and a later refresh (sawRunning resets to false) renders statically.
+  const sawRunningRef = React.useRef(false);
+  const [sawRunning, setSawRunning] = React.useState(false);
 
   React.useEffect(() => {
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const tick = () => {
+      getScan(scanId)
+        .then((data) => {
+          if (cancelled) return;
+          setDetail(data);
+          setError(null);
+          if (data.scan.status === "running" && !sawRunningRef.current) {
+            sawRunningRef.current = true;
+            setSawRunning(true);
+          }
+          // Poll only while the scan is still running; stop at a terminal status.
+          if (data.scan.status === "running") {
+            timer = setTimeout(tick, 2000);
+          }
+        })
+        .catch((err) => !cancelled && setError(err instanceof ApiError ? err.message : String(err)))
+        .finally(() => !cancelled && setLoading(false));
+    };
+
     setLoading(true);
-    getScan(scanId)
-      .then((data) => {
-        if (cancelled) return;
-        setDetail(data);
-        setError(null);
-      })
-      .catch((err) => !cancelled && setError(err instanceof ApiError ? err.message : String(err)))
-      .finally(() => !cancelled && setLoading(false));
+    tick();
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
     };
   }, [scanId]);
 
@@ -98,11 +118,21 @@ export function ScanDetailView({ scanId }: { scanId: string }) {
               <TabsTrigger value="trace">Agent trace</TabsTrigger>
             </TabsList>
             <TabsContent value="findings" className="space-y-4">
-              {!detail.report && (
+              {!detail.report && detail.scan.status === "running" && (
+                <Alert>
+                  <Loader2 className="size-4 animate-spin" />
+                  <AlertTitle>Running exploit agents on {detail.scan.target_name || "the target"}&hellip;</AlertTitle>
+                  <AlertDescription>
+                    The scan is live. Findings appear here the moment the pipeline confirms them.
+                  </AlertDescription>
+                </Alert>
+              )}
+
+              {!detail.report && detail.scan.status !== "running" && (
                 <Alert>
                   <AlertTitle>No evidence report stored yet for this scan</AlertTitle>
                   <AlertDescription>
-                    Still queued/running, or the orchestrator&apos;s dashboard POST has not arrived.
+                    Still queued, or the orchestrator&apos;s dashboard POST has not arrived.
                   </AlertDescription>
                 </Alert>
               )}
@@ -164,7 +194,7 @@ export function ScanDetailView({ scanId }: { scanId: string }) {
                       findings={detail.report.findings || []}
                       verdict={detail.scan.gate_verdict}
                       scanId={scanId}
-                      live={detail.scan.status === "running"}
+                      live={sawRunning}
                     />
                   </div>
                 </>
