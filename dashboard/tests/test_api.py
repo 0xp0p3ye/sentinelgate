@@ -184,6 +184,18 @@ def make_client():
     api.app.dependency_overrides.pop(api.get_conn, None)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ingest_side_effects(tmp_path, monkeypatch):
+    """Keep two POST /ingest side effects out of the repo and out of each other's
+    way: point the demo-trace backfill (_ensure_agent_trace) at a tmp dir so it
+    never writes the repo's real agent_traces/, and clear SENTINELGATE_API_KEY so
+    the shared-key gate is off by default (the key tests set it themselves).
+    Per-test GET-trace cases re-set SENTINELGATE_TRACE_DIR as they need.
+    """
+    monkeypatch.setenv("SENTINELGATE_TRACE_DIR", str(tmp_path / "agent_traces"))
+    monkeypatch.delenv("SENTINELGATE_API_KEY", raising=False)
+
+
 def _minimal_report(
     *, scan_id: str, commit_sha: str = "abc1234", findings: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
@@ -939,6 +951,50 @@ def test_ingest_happy_path_stores_report(make_client):
     assert any("INSERT INTO evidence_reports" in s for s in sqls)
     assert any("DELETE FROM findings" in s for s in sqls)
     assert any("INSERT INTO findings" in s for s in sqls)
+
+
+def test_ingest_start_registers_running_scan(make_client):
+    client, fake_conn = make_client(responses=[])
+    scan_id = str(uuid.uuid4())
+    r = client.post(
+        "/ingest/start",
+        json={"scan_id": scan_id, "target_name": "OWASP Juice Shop", "commit_sha": "a" * 40, "vuln_classes": ["sqli", "xss"]},
+    )
+    assert r.status_code == 202
+    body = r.json()
+    assert body["scan_id"] == scan_id
+    assert body["status"] == "running"
+    assert any("INSERT INTO scans" in sql for sql, _ in fake_conn.calls)
+
+
+def test_ingest_start_requires_scan_id(make_client):
+    client, _ = make_client(responses=[])
+    assert client.post("/ingest/start", json={"target_name": "x"}).status_code == 422
+
+
+def test_ingest_start_synthesises_commit_when_neither_commit_nor_digest_given(make_client):
+    # create_scan requires a commit_sha or image_digest; the endpoint derives a
+    # deterministic one from scan_id so a bare {scan_id} still registers.
+    client, _ = make_client(responses=[])
+    r = client.post("/ingest/start", json={"scan_id": str(uuid.uuid4()), "target_name": "x"})
+    assert r.status_code == 202
+
+
+def test_ingest_requires_key_when_env_set(make_client, monkeypatch):
+    monkeypatch.setenv("SENTINELGATE_API_KEY", "s3cret")
+    payload = _dashboard_post_payload()
+    client, _ = make_client(responses=[])
+    assert client.post("/ingest", json=payload).status_code == 401
+    assert client.post("/ingest", json=payload, headers={"X-SentinelGate-Key": "wrong"}).status_code == 401
+    assert client.post("/ingest", json=payload, headers={"X-SentinelGate-Key": "s3cret"}).status_code == 202
+
+
+def test_ingest_start_requires_key_when_env_set(make_client, monkeypatch):
+    monkeypatch.setenv("SENTINELGATE_API_KEY", "s3cret")
+    client, _ = make_client(responses=[])
+    body = {"scan_id": str(uuid.uuid4()), "target_name": "x", "commit_sha": "a" * 40}
+    assert client.post("/ingest/start", json=body).status_code == 401
+    assert client.post("/ingest/start", json=body, headers={"X-SentinelGate-Key": "s3cret"}).status_code == 202
 
 
 def test_ingest_rejects_payload_missing_report(make_client):

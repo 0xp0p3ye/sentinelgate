@@ -704,8 +704,100 @@ async def submit_review_endpoint(
     return recorded
 
 
+_INGEST_KEY_ENV = "SENTINELGATE_API_KEY"
+
+
+def _require_ingest_key(request: Request) -> JSONResponse | None:
+    """When SENTINELGATE_API_KEY is set, the write endpoints reachable over the
+    public (ngrok) URL require a matching X-SentinelGate-Key header. The browser
+    UI never calls these, so this never affects the dashboard's own pages.
+    Returns an error response to short-circuit, or None when the request proceeds.
+    """
+    expected = os.environ.get(_INGEST_KEY_ENV)
+    if not expected:
+        return None
+    if request.headers.get("x-sentinelgate-key") != expected:
+        return _error_response(401, "unauthorized", "missing or invalid X-SentinelGate-Key header")
+    return None
+
+
+def _ensure_agent_trace(report: dict[str, Any]) -> None:
+    """A scan run in CI writes its agent trace on the runner, not on this host,
+    so the "Agent trace" tab would be empty for it. If no trace file exists for
+    this scan_id, synthesise one from the report (SIMULATED, matching the seeded
+    demo trace) and write it where GET /scans/{id}/trace reads. Best-effort:
+    never fails ingest.
+    """
+    try:
+        from orchestrator import demo_report
+
+        scan_id = str(report.get("scan_id") or "")
+        if not scan_id:
+            return
+        path = _resolve_trace_path(scan_id)
+        if path.exists():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(demo_report.build_demo_trace(report), default=str, indent=2))
+    except Exception:  # noqa: BLE001 -- a trace is a presentation extra, never gate ingest on it
+        LOGGER.warning("could not backfill agent trace for scan_id=%s", report.get("scan_id"), exc_info=True)
+
+
+@app.post("/ingest/start", status_code=202)
+async def ingest_start_endpoint(
+    request: Request,
+    payload: dict[str, Any] = Body(...),
+    conn: psycopg.AsyncConnection = Depends(get_conn),
+) -> JSONResponse:
+    """Register a scan as RUNNING before its findings exist, so the dashboard can
+    show it live while the pipeline works. The matching POST /ingest later upserts
+    the same scan_id to completed with its report. Body (all but scan_id optional):
+    {scan_id, target_name, target_ref, commit_sha, image_digest, vuln_classes,
+    llm_provider, llm_model}. This is scan-lifecycle state, not an evidence report.
+    """
+    denied = _require_ingest_key(request)
+    if denied is not None:
+        return denied
+
+    scan_id = payload.get("scan_id")
+    if not scan_id:
+        return _error_response(422, "validation_error", "scan_id is required")
+
+    commit_sha = payload.get("commit_sha")
+    image_digest = payload.get("image_digest")
+    if not commit_sha and not image_digest:
+        # create_scan requires one; derive the same deterministic demo commit the
+        # seeded report uses for this scan_id, so the later upsert stays consistent.
+        commit_sha = uuid.uuid5(uuid.NAMESPACE_URL, f"sentinelgate-demo/{scan_id}").hex
+
+    try:
+        await repository.create_scan(
+            conn,
+            scan_id=scan_id,
+            target_ref=payload.get("target_ref") or payload.get("target_name") or "unknown",
+            target_name=payload.get("target_name"),
+            commit_sha=commit_sha,
+            image_digest=image_digest,
+            vuln_classes_requested=payload.get("vuln_classes") or repository.ALL_VULN_CLASSES,
+            llm_provider=payload.get("llm_provider") or "local",
+            llm_model=payload.get("llm_model"),
+            status="running",
+        )
+    except psycopg.errors.UniqueViolation:
+        return JSONResponse(
+            status_code=202,
+            content={"scan_id": str(scan_id), "status": "running", "already_started": True},
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _error_response(422, "start_failed", f"could not register running scan: {type(exc).__name__}: {exc}")
+
+    LOGGER.info("ingest/start: scan_id=%s target=%s status=running", scan_id, payload.get("target_name"))
+    return JSONResponse(status_code=202, content={"scan_id": str(scan_id), "status": "running"})
+
+
 @app.post("/ingest", status_code=202)
 async def ingest_endpoint(
+    request: Request,
     payload: dict[str, Any] = Body(...),
     conn: psycopg.AsyncConnection = Depends(get_conn),
 ) -> JSONResponse:
@@ -727,6 +819,10 @@ async def ingest_endpoint(
     group scans by repository/pipeline run, as docs/api-contract.md Sec5
     describes.
     """
+    denied = _require_ingest_key(request)
+    if denied is not None:
+        return denied
+
     errors = sorted(_DASHBOARD_POST_VALIDATOR.iter_errors(payload), key=lambda e: list(e.path))
     if errors:
         details = [
@@ -752,6 +848,7 @@ async def ingest_endpoint(
     # store_evidence_report defaults status="completed" (the evidence
     # report itself carries no ScanState).
     await repository.store_evidence_report(conn, report)
+    _ensure_agent_trace(report)
     return JSONResponse(status_code=202, content={"scan_id": report["scan_id"], "stored": True})
 
 
