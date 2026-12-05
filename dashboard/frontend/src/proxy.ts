@@ -19,6 +19,14 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // The ingest write endpoints are called by CI (GitHub Actions) over the public
+  // URL, which cannot send the interactive Basic password. They are exempt from
+  // this gate and protected instead by the X-SentinelGate-Key header the backend
+  // checks (SENTINELGATE_API_KEY). The browser UI never calls these paths.
+  if (request.nextUrl.pathname.startsWith("/api/ingest")) {
+    return NextResponse.next();
+  }
+
   const header = request.headers.get("authorization") || "";
   const [scheme, encoded] = header.split(" ");
   if (scheme === "Basic" && encoded) {
