@@ -57,6 +57,12 @@ print(f"DASHBOARD_ADMIN_TOKEN={secrets.token_urlsafe(32)}")
 PY
     )
   fi
+  # Shared key for the ingest write endpoints: the backend requires it, CI and a
+  # local scan send it (X-SentinelGate-Key). Appended idempotently so an existing
+  # install gains one without disturbing its encryption key / admin token.
+  if ! grep -q '^SENTINELGATE_API_KEY=' "$SECRETS" 2>/dev/null; then
+    (umask 077 && .venv/bin/python -c "import secrets; print('SENTINELGATE_API_KEY=' + secrets.token_urlsafe(32))" >>"$SECRETS")
+  fi
   set -a
   [ ! -f .env ] || source .env
   source "$SECRETS"
@@ -94,6 +100,7 @@ up() {
   fi
   echo "Dashboard:   $UI_URL"
   echo "Admin token: run  grep ADMIN_TOKEN $SECRETS"
+  echo "Ingest key:  run  grep SENTINELGATE_API_KEY $SECRETS   (use as the SENTINELGATE_API_KEY GitHub secret)"
   if [ -n "${DASHBOARD_PASSWORD:-}" ]; then
     echo "Login:       password gate ON (user: anything, password: the DASHBOARD_PASSWORD you set)"
   else
