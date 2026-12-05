@@ -50,9 +50,20 @@ jobs:
           # Stream the findings into the Actions log over ~18s so the run reads
           # like a live scan (CI otherwise defaults this to 0 for speed).
           SENTINELGATE_DEMO_DELAY: "1.5"
+          # Optional live dashboard: set these two repo secrets to watch the scan
+          # go running -> completed in a running dashboard as this job runs.
+          SENTINELGATE_URL: ${{ secrets.SENTINELGATE_URL }}
+          SENTINELGATE_API_KEY: ${{ secrets.SENTINELGATE_API_KEY }}
         run: |
           set +e
-          python cli.py scan --config sentinelgate.yml --output-json latest.json
+          EXTRA=""
+          if [ -n "$SENTINELGATE_URL" ]; then
+            EXTRA="--dashboard-report-url ${SENTINELGATE_URL%/}/api/ingest"
+            echo "Posting live results to the dashboard at $SENTINELGATE_URL"
+          else
+            echo "::notice::SENTINELGATE_URL not set -- skipping the live dashboard post (artifact still uploaded)."
+          fi
+          python cli.py scan --config sentinelgate.yml --output-json latest.json $EXTRA
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           echo "verdict=$(python -c 'import json;print(json.load(open("latest.json"))["gate_verdict"])')" >> "$GITHUB_OUTPUT"
 

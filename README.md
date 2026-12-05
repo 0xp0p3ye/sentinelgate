@@ -163,9 +163,24 @@ jobs:
         id: scan
         env:
           SENTINELGATE_MODE: demo # seeded report, no keys; set to `real` for a live scan
+          SENTINELGATE_DEMO_DELAY: "1.5" # stream the findings over ~18s so the dashboard shows it live
+          # Optional: point these at your running dashboard to watch the scan
+          # go from "running" to its results there as this job runs. Add both as
+          # repository secrets (Settings -> Secrets and variables -> Actions).
+          # SENTINELGATE_URL is your public dashboard URL (e.g. your ngrok link);
+          # SENTINELGATE_API_KEY is the ingest key start.sh prints.
+          SENTINELGATE_URL: ${{ secrets.SENTINELGATE_URL }}
+          SENTINELGATE_API_KEY: ${{ secrets.SENTINELGATE_API_KEY }}
         run: |
           set +e
-          python cli.py scan --config sentinelgate.yml --output-json latest.json
+          EXTRA=""
+          if [ -n "$SENTINELGATE_URL" ]; then
+            EXTRA="--dashboard-report-url ${SENTINELGATE_URL%/}/api/ingest"
+            echo "Posting live results to the dashboard at $SENTINELGATE_URL"
+          else
+            echo "::notice::SENTINELGATE_URL not set -- skipping the live dashboard post (the report artifact is still uploaded)."
+          fi
+          python cli.py scan --config sentinelgate.yml --output-json latest.json $EXTRA
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: always()
@@ -179,6 +194,14 @@ jobs:
 This scans the OWASP Juice Shop profile, so the job is **expected to fail** with
 verdict `block` (exit code 1) -- that red ❌ is the gate working. Download the
 `sentinelgate-report` artifact from the run to see every finding.
+
+**Watch it live in your dashboard (optional).** Start the dashboard and expose it
+(see "Share the dashboard" above), then add two repository secrets:
+`SENTINELGATE_URL` (your public dashboard URL, e.g. your ngrok link) and
+`SENTINELGATE_API_KEY` (run `grep SENTINELGATE_API_KEY .sentinelgate/dashboard_secrets.env`).
+On the next push the scan appears in the dashboard as **running** and flips to its
+results as the job finishes. In demo mode no AI keys are involved at all -- the CI
+job posts the seeded report straight to the dashboard.
 
 For a **live** scan instead of the demo report, add `GROQ_API_1`, `GROQ_API_2`,
 `GROQ_API_3` and `NVIDIA_NIM_API_KEY` under **Settings → Secrets and variables →
