@@ -44,6 +44,21 @@ export function ScansTable() {
 
   React.useEffect(refresh, [refresh]);
 
+  // Quietly re-poll the list so a scan that is running (posted by CI or a local
+  // run) appears and then flips to completed without a manual refresh. No
+  // loading flicker -- the table stays populated between polls.
+  React.useEffect(() => {
+    const id = setInterval(() => {
+      listScans({ limit: pagination.pageSize, offset: pagination.pageIndex * pagination.pageSize })
+        .then((res) => {
+          setData(res.items);
+          setTotal(res.total);
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => clearInterval(id);
+  }, [pagination.pageIndex, pagination.pageSize]);
+
   const table = useTable({
     features: dataTableFeatures,
     data,
