@@ -98,6 +98,17 @@ up() {
     echo $! >"$STATE/frontend.pid"
     wait_for "Dashboard UI" "$UI_URL" "$STATE/logs/frontend.log" SentinelGate
   fi
+  # Verify the running dashboard's gate matches DASHBOARD_PASSWORD. up() reuses an
+  # already-running UI, which may have been started with a different gate setting;
+  # the dangerous case is intending a password but exposing an OPEN dashboard.
+  gate_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "http://localhost:$UI_PORT/dashboard/scans" 2>/dev/null || echo 000)
+  if [ -n "${DASHBOARD_PASSWORD:-}" ] && [ "$gate_code" != "401" ]; then
+    fail "a dashboard is already running WITHOUT the password gate (HTTP $gate_code, expected 401). Run ./start.sh stop, then start again with DASHBOARD_PASSWORD set -- before exposing it on ngrok."
+  fi
+  if [ -z "${DASHBOARD_PASSWORD:-}" ] && [ "$gate_code" = "401" ]; then
+    echo "WARNING: a dashboard is already running WITH a password gate. Run ./start.sh stop first if you meant to start it open."
+  fi
+
   echo "Dashboard:   $UI_URL"
   echo "Admin token: run  grep ADMIN_TOKEN $SECRETS"
   echo "Ingest key:  run  grep SENTINELGATE_API_KEY $SECRETS   (use as the SENTINELGATE_API_KEY GitHub secret)"
