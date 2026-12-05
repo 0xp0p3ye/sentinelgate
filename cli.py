@@ -372,6 +372,57 @@ def _print_demo_progress(report: dict[str, Any]) -> None:
     print("sentinelgate: verifier aggregated telemetry -- deriving gate verdict ...", file=sys.stderr)
 
 
+def _dashboard_headers() -> dict[str, str]:
+    """Headers for every dashboard POST: the optional shared ingest key (when the
+    dashboard is locked with SENTINELGATE_API_KEY) and the ngrok interstitial
+    skip (harmless when not going through ngrok).
+    """
+    headers = {"ngrok-skip-browser-warning": "true"}
+    key = os.environ.get("SENTINELGATE_API_KEY")
+    if key:
+        headers["X-SentinelGate-Key"] = key
+    return headers
+
+
+def _ingest_start_url(ingest_url: str) -> str:
+    """Derive the /ingest/start URL from the configured /ingest URL."""
+    if ingest_url.endswith("/ingest"):
+        return ingest_url + "/start"
+    return ingest_url.rstrip("/") + "/start"
+
+
+def _post_demo_start_to_dashboard(url: str, report: dict[str, Any]) -> None:
+    """Best-effort POST that marks the scan RUNNING in the dashboard before its
+    findings land, so the dashboard shows it live while this scan streams. Never
+    raises -- dashboard delivery is best-effort and never gates the scan.
+    """
+    target = report.get("target") or {}
+    llm = report.get("llm") or {}
+    payload = {
+        "scan_id": report.get("scan_id"),
+        "target_name": target.get("name"),
+        "target_ref": target.get("ref"),
+        "commit_sha": report.get("commit_sha"),
+        "image_digest": report.get("image_digest"),
+        "vuln_classes": report.get("vuln_classes_requested"),
+        "llm_provider": llm.get("provider"),
+        "llm_model": llm.get("model"),
+    }
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            response = client.post(url, json=payload, headers=_dashboard_headers())
+        if response.status_code == 202:
+            print(f"sentinelgate: scan marked running in dashboard ({url}).", file=sys.stderr)
+        else:
+            print(
+                f"sentinelgate: dashboard start POST to {url} returned {response.status_code}: "
+                f"{response.text[:200]}",
+                file=sys.stderr,
+            )
+    except Exception as exc:  # noqa: BLE001 -- best-effort, never gates the scan
+        print(f"sentinelgate: dashboard start POST to {url} failed ({type(exc).__name__}: {exc}).", file=sys.stderr)
+
+
 def _post_demo_report_to_dashboard(url: str, report: dict[str, Any]) -> None:
     """Best-effort POST of the seeded report to the dashboard /ingest endpoint,
     mirroring api/main.py's own routing payload shape. Never raises.
@@ -385,7 +436,7 @@ def _post_demo_report_to_dashboard(url: str, report: dict[str, Any]) -> None:
     payload = {"routing": routing, "report": report}
     try:
         with httpx.Client(timeout=10.0) as client:
-            response = client.post(url, json=payload)
+            response = client.post(url, json=payload, headers=_dashboard_headers())
         if response.status_code == 202:
             print(f"sentinelgate: demo report posted to dashboard ({url}).", file=sys.stderr)
         else:
@@ -413,6 +464,12 @@ def _run_demo_scan(args: argparse.Namespace, request_body: dict[str, Any]) -> in
         target=request_body.get("target"),
     )
 
+    # Tell the dashboard the scan is RUNNING before the progress stream, so it
+    # shows live for the duration of the stream, then flips to completed below.
+    dashboard_url = request_body.get("dashboard_report_url")
+    if dashboard_url:
+        _post_demo_start_to_dashboard(_ingest_start_url(dashboard_url), report)
+
     _print_demo_progress(report)
 
     output_path = Path(args.output_json)
@@ -428,7 +485,6 @@ def _run_demo_scan(args: argparse.Namespace, request_body: dict[str, Any]) -> in
     except Exception as exc:  # noqa: BLE001 -- trace is a presentation extra, never gate on it
         print(f"sentinelgate: could not write demo agent trace ({type(exc).__name__}: {exc}).", file=sys.stderr)
 
-    dashboard_url = request_body.get("dashboard_report_url")
     if dashboard_url:
         _post_demo_report_to_dashboard(dashboard_url, report)
 
